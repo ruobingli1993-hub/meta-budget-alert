@@ -1,18 +1,18 @@
 {
- "updated_utc": "2026-11-28T19:26:21Z",
+ "updated_utc": "2026-11-28T20:20:47Z",
  "meta": {
   "QMDT": {
-   "budget": 4560.0,
-   "campaign_level": 4350.0,
+   "budget": 4730.0,
+   "campaign_level": 4520.0,
    "adset_level": 210.0,
    "campaigns": 4,
    "adsets": 9,
    "excluded": []
   },
   "销售三部": {
-   "budget": 480.0,
+   "budget": 500.0,
    "campaign_level": 0.0,
-   "adset_level": 480.0,
+   "adset_level": 500.0,
    "campaigns": 1,
    "adsets": 3,
    "excluded": []
@@ -30,11 +30,11 @@
  },
  "google": {
   "mai": 1514.14,
-  "nonmai": 1732.51,
+  "nonmai": 1778.91,
   "per_account": {
    "8385977843": {
     "mai": 1514.14,
-    "nonmai": 1730.51,
+    "nonmai": 1776.91,
     "count": {
      "mai": 24,
      "nonmai": 25
