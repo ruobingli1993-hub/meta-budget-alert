@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-11-30T07:21:15Z",
+ "updated_utc": "2026-11-30T07:33:20Z",
  "accounts": {
   "8385977843": {
    "name": "jelenew-Q&M",
@@ -15,8 +15,8 @@
  "rows": [
   {
    "hour": 0,
-   "mai": 0.0,
-   "nonmai": 0.03
+   "mai": 0.01,
+   "nonmai": 6.25
   },
   {
    "hour": 1,
@@ -142,8 +142,8 @@
    "date": "2026-11-30",
    "hours": {
     "0": {
-     "mai": 0.0,
-     "nonmai": 0.03
+     "mai": 0.01,
+     "nonmai": 6.06
     }
    },
    "yday": "2026-11-29",
@@ -250,7 +250,12 @@
    "name": "Jelenew Cycling-1",
    "tz": "America/Phoenix",
    "date": "2026-11-30",
-   "hours": {},
+   "hours": {
+    "0": {
+     "mai": 0.0,
+     "nonmai": 0.19
+    }
+   },
    "yday": "2026-11-29",
    "hours_yday": {
     "0": {
@@ -403,7 +408,7 @@
   }
  ],
  "totals": {
-  "mai": 0.0,
-  "nonmai": 0.03
+  "mai": 0.01,
+  "nonmai": 6.25
  }
 }
