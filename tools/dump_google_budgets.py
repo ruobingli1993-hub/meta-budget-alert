@@ -8,7 +8,13 @@ cfg = {k: os.environ.get(k, "") for k in ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_
         "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_LOGIN_CUSTOMER_ID"]}
 if not all(cfg.values()):
     raise SystemExit("missing google ads env")
-client = GoogleAdsClient.load_from_dict({**cfg, "use_proto_plus": True})
+client = GoogleAdsClient.load_from_dict({
+    "developer_token": cfg["GOOGLE_ADS_DEVELOPER_TOKEN"],
+    "client_id": cfg["GOOGLE_ADS_CLIENT_ID"],
+    "client_secret": cfg["GOOGLE_ADS_CLIENT_SECRET"],
+    "refresh_token": cfg["GOOGLE_ADS_REFRESH_TOKEN"],
+    "login_customer_id": cfg["GOOGLE_ADS_LOGIN_CUSTOMER_ID"],
+    "use_proto_plus": True})
 svc = client.get_service("GoogleAdsService")
 GCIDS = [c.strip() for c in os.environ.get("GOOGLE_ADS_CUSTOMER_IDS", "").split(",") if c.strip()]
 
