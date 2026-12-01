@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-01T02:22:00Z",
+ "updated_utc": "2026-12-01T03:21:07Z",
  "meta": {
   "QMDT": {
    "budget": 4440.0,
@@ -10,9 +10,9 @@
    "excluded": []
   },
   "销售三部": {
-   "budget": 500.0,
+   "budget": 370.0,
    "campaign_level": 0.0,
-   "adset_level": 500.0,
+   "adset_level": 370.0,
    "campaigns": 1,
    "adsets": 3,
    "excluded": []
