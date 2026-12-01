@@ -1,28 +1,28 @@
 {
- "updated_utc": "2026-12-01T06:21:38Z",
+ "updated_utc": "2026-12-01T07:21:11Z",
  "meta": {
   "QMDT": {
-   "budget": 4440.0,
-   "campaign_level": 4320.0,
+   "budget": 2070.0,
+   "campaign_level": 1950.0,
    "adset_level": 120.0,
-   "campaigns": 4,
-   "adsets": 8,
+   "campaigns": 3,
+   "adsets": 4,
    "excluded": []
   },
   "销售三部": {
-   "budget": 370.0,
+   "budget": 170.0,
    "campaign_level": 0.0,
-   "adset_level": 370.0,
+   "adset_level": 170.0,
    "campaigns": 1,
-   "adsets": 3,
+   "adsets": 2,
    "excluded": []
   },
   "Jelenew+": {
-   "budget": 740.0,
-   "campaign_level": 740.0,
+   "budget": 550.0,
+   "campaign_level": 550.0,
    "adset_level": 0.0,
    "campaigns": 2,
-   "adsets": 3,
+   "adsets": 1,
    "excluded": [
     "tofu"
    ]
@@ -30,11 +30,11 @@
  },
  "google": {
   "mai": 1385.61,
-  "nonmai": 2294.27,
+  "nonmai": 1292.0,
   "per_account": {
    "8385977843": {
     "mai": 1385.61,
-    "nonmai": 2292.27,
+    "nonmai": 1290.0,
     "count": {
      "mai": 20,
      "nonmai": 25
