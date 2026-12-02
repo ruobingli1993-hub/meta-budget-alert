@@ -91,9 +91,10 @@ def classify(actor_id, actor_name):
 
 
 def to_cst(iso):
-    """'2026-12-01T07:06:15+0000' -> '2026-12-01 15:06:15'（CST）"""
+    """'2026-12-01T07:06:15+0000' -> ('2026-12-01 15:06:15'（CST）, 毫秒时间戳)"""
     t = datetime.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%S%z")
-    return t.astimezone(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    c = t.astimezone(datetime.timezone(datetime.timedelta(hours=8)))
+    return c.strftime("%Y-%m-%d %H:%M:%S"), int(c.timestamp() * 1000)
 
 
 # ---------------- 飞书 ----------------
@@ -169,10 +170,11 @@ def main():
                 continue
             else:
                 pct = round((n - o) / o * 100, 1)
-            cst = to_cst(e["event_time"])
+            cst, ms = to_cst(e["event_time"])
             rows.append({
                 "事件ID": f"{name}|{e.get('object_id')}|{e['event_time']}|{n}",
-                "时间": cst,
+                "时间": ms,
+                "_cst": cst,
                 "账户": name,
                 "层级": LEVEL[et],
                 "实体ID": str(e.get("object_id") or ""),
@@ -189,7 +191,9 @@ def main():
     rows.sort(key=lambda r: r["时间"])
     print("PARSED|", len(rows))
     for r in rows:
-        print("REC|" + json.dumps({k: r[k] for k in ("时间", "账户", "层级", "实体名称", "旧预算USD", "新预算USD", "幅度%", "来源", "操作人")}, ensure_ascii=False))
+        d = {k: r[k] for k in ("账户", "层级", "实体名称", "旧预算USD", "新预算USD", "幅度%", "来源", "操作人")}
+        d["时间"] = r["_cst"]
+        print("REC|" + json.dumps(d, ensure_ascii=False))
 
     tok = tenant_token()
     seen, read_ok = existing_ids(tok)
@@ -198,6 +202,8 @@ def main():
         return
     print("EXISTING|", len(seen))
     new_rows = [r for r in rows if r["事件ID"] not in seen]
+    for r in new_rows:
+        r.pop("_cst", None)
     print("NEW|", len(new_rows))
     if not new_rows:
         print("DONE| 无新增")
