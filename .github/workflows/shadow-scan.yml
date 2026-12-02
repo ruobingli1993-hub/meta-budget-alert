@@ -22,6 +22,17 @@ jobs:
           pip install requests python-dotenv
           pip install -r requirements.txt || true
 
+      - name: 同步预算变更流水（含人工手调）
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_BASE_TOKEN: ${{ secrets.FEISHU_BASE_TOKEN }}
+          FEISHU_ACTIVITY_TABLE_ID: tbla4phD8esSQeXC
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_API_VERSION: ${{ secrets.META_API_VERSION }}
+          ACT_DAYS: '7'
+        run: python tools/pull_meta_activities.py
+
       - name: 影子扫描生成建议
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
