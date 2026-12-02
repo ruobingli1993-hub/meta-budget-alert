@@ -1,0 +1,36 @@
+name: 预算变更流水（Meta Activities → 飞书流水表）
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "回看天数（默认 7）"
+        required: false
+        default: "7"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 下载代码
+        uses: actions/checkout@v4
+
+      - name: 安装Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 安装依赖
+        run: pip install requests
+
+      - name: 拉取 Activities 并写入流水表
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_BASE_TOKEN: ${{ secrets.FEISHU_BASE_TOKEN }}
+          FEISHU_ACTIVITY_TABLE_ID: tbla4phD8esSQeXC
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_API_VERSION: ${{ secrets.META_API_VERSION }}
+          ACT_DAYS: ${{ github.event.inputs.days || '7' }}
+        run: python tools/pull_meta_activities.py
