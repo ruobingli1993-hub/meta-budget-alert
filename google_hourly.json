@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-02T16:06:24Z",
+ "updated_utc": "2026-12-02T17:21:54Z",
  "accounts": {
   "8385977843": {
    "name": "jelenew-Q&M",
@@ -41,32 +41,32 @@
   {
    "hour": 5,
    "mai": 22.49,
-   "nonmai": 13.58
+   "nonmai": 13.6
   },
   {
    "hour": 6,
    "mai": 70.57,
-   "nonmai": 45.73
+   "nonmai": 45.77
   },
   {
    "hour": 7,
    "mai": 34.15,
-   "nonmai": 80.44
+   "nonmai": 80.63
   },
   {
    "hour": 8,
-   "mai": 17.36,
-   "nonmai": 21.8
+   "mai": 21.59,
+   "nonmai": 30.22
   },
   {
    "hour": 9,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 31.16,
+   "nonmai": 50.19
   },
   {
    "hour": 10,
    "mai": 0.0,
-   "nonmai": 0.0
+   "nonmai": 0.02
   },
   {
    "hour": 11,
@@ -159,23 +159,31 @@
     },
     "4": {
      "mai": 32.44,
-     "nonmai": 34.79
+     "nonmai": 34.8
     },
     "5": {
      "mai": 22.49,
-     "nonmai": 13.58
+     "nonmai": 13.6
     },
     "6": {
      "mai": 70.57,
-     "nonmai": 45.73
+     "nonmai": 45.77
     },
     "7": {
      "mai": 34.15,
-     "nonmai": 80.44
+     "nonmai": 80.63
     },
     "8": {
-     "mai": 17.36,
-     "nonmai": 21.8
+     "mai": 21.59,
+     "nonmai": 30.22
+    },
+    "9": {
+     "mai": 31.16,
+     "nonmai": 50.19
+    },
+    "10": {
+     "mai": 0.0,
+     "nonmai": 0.02
     }
    },
    "yday": "2026-12-01",
@@ -444,7 +452,7 @@
   }
  ],
  "totals": {
-  "mai": 250.87,
-  "nonmai": 362.19
+  "mai": 286.25,
+  "nonmai": 421.09
  }
 }
