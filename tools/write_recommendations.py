@@ -105,11 +105,56 @@ def _expire_stale_pending(base_token, table_id, headers, now_ms):
     return done
 
 
+def _load_roas_targets(base_token, headers):
+    """目标ROAS与规则引擎同源：优先「预算规则设置」表的 老客ROI目标/新客ROI目标，
+    其次 skills/budget_manager/config.json，最后默认 2.5/2.0。"""
+    rtg_target, non_rtg_target = 2.5, 2.0
+    cfg_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "skills", "budget_manager", "config.json",
+    )
+    try:
+        cfg = json.loads(open(cfg_path, encoding="utf-8").read())
+        rtg_target = float(cfg.get("target_roas_rtg", rtg_target))
+        non_rtg_target = float(cfg.get("target_roas_non_rtg", non_rtg_target))
+    except Exception as e:
+        print(f"Warning: 读 config.json 的 ROI 目标失败（用默认值）: {e}")
+    try:
+        tables = requests.get(
+            f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base_token}/tables",
+            headers=headers, timeout=10,
+        ).json()
+        rules_table_id = next(
+            (t["table_id"] for t in tables["data"]["items"] if t["name"] == "预算规则设置"),
+            None,
+        )
+        if rules_table_id:
+            resp = requests.get(
+                f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base_token}/tables/{rules_table_id}/records?page_size=50",
+                headers=headers, timeout=10,
+            ).json()
+            rules = {}
+            for item in resp["data"]["items"]:
+                rules[_cell_text(item["fields"].get("规则名称", ""))] = _cell_text(item["fields"].get("当前值", ""))
+            if rules.get("老客ROI目标"):
+                rtg_target = float(rules["老客ROI目标"])
+            if rules.get("新客ROI目标"):
+                non_rtg_target = float(rules["新客ROI目标"])
+        else:
+            print("Warning: 「预算规则设置」表不存在，ROI 目标用 config/默认值")
+    except Exception as e:
+        print(f"Warning: 读「预算规则设置」ROI 目标失败（用 config/默认值）: {e}")
+    print(f"目标ROAS: 老客 {rtg_target:.2f} / 新客 {non_rtg_target:.2f}")
+    return rtg_target, non_rtg_target
+
+
 def write_recommendations_to_bitable(recommendations, run_id):
     base_token = os.environ.get("FEISHU_BASE_TOKEN", "TivqbYjK9a2DRbsfVs7cdlo9nJg")
     table_id = os.environ.get("FEISHU_TABLE_ID", "tblfNw0JE6uL4D1d")
     token = get_tenant_token()
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+    rtg_target, non_rtg_target = _load_roas_targets(base_token, headers)
 
     increase_actions = {"INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"}
     decrease_actions = {"DECREASE_10", "DECREASE_15", "DECREASE_20", "DECREASE_25"}
@@ -172,8 +217,8 @@ def write_recommendations_to_bitable(recommendations, run_id):
 
         # 受众：RTG=老客/再营销，否则新客
         audience = "老客/再营销" if rtg == "Yes" else "新客"
-        # 目标ROAS：RTG 2.5，新客 2.0
-        target_roas = 2.5 if rtg == "Yes" else 2.0
+        # 目标ROAS：与规则引擎同源（预算规则设置表 → config.json → 默认）
+        target_roas = round(rtg_target if rtg == "Yes" else non_rtg_target, 2)
 
         # 数据快照文本（近7天+今天漏斗）
         snap_parts = []
