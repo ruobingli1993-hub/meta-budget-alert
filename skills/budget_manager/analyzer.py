@@ -21,6 +21,14 @@ from skills.budget_manager import rules
 logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 
+# 「当前模式」支持中文写法
+MODE_ALIASES = {
+    "激进": "aggressive",
+    "放量": "aggressive",
+    "正常": "normal",
+    "保守": "conservative",
+}
+
 _EXEC_HISTORY: list[dict[str, Any]] | None = None
 
 
@@ -511,8 +519,13 @@ def account_regime_from_records(
         return "DATA_INSUFFICIENT", "Account 3D spend, purchase value, or ROAS is unavailable; account regime cannot be classified."
     if account_today.data_status == "ERROR":
         return "DATA_INSUFFICIENT", "Account today data_status is ERROR; account regime cannot use today."
+    # 「预算规则设置」里手动指定的模式优先；只有填 auto 才按账户表现自动判断
+    configured_mode = str(config.get("mode", "auto")).strip().lower()
+    configured_mode = MODE_ALIASES.get(configured_mode, configured_mode)
+    if configured_mode in {"aggressive", "normal", "conservative"}:
+        return configured_mode, f"表内「当前模式」手动设为{configured_mode}，按其执行（不走自动判断）"
     mode = rules.determine_account_mode(account_3d_window.roas, config)
-    return mode, f"总ROAS {account_3d_window.roas:.2f}，按加权目标判断为{mode}模式"
+    return mode, f"当前模式=auto，总ROAS {account_3d_window.roas:.2f}，按加权目标自动判断为{mode}模式"
 
 
 def data_error_recommendation(account: Any, error: str) -> BudgetRecommendation:
