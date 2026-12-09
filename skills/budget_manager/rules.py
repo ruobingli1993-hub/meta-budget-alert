@@ -491,14 +491,17 @@ def evaluate_entity(
             "optimization_hint": "",
         }
     
-    # 当天还没有成交数据（早间扫描常见）：用3日表现替代当日判定，不判异常
+    # 当天还没有成交数据（早间扫描常见）：3日数据只用来判断是否需要下调，不用来支撑加预算
     today_missing = today.roas is None
+    today_no_purchase = today.purchase is None or today.purchase <= 0
     effective_today_roas = today.roas if today.roas is not None else last_3d.roas
     
     # 判断场景
     scene, scene_reason = determine_scene(effective_today_roas, last_3d.roas, target_roas)
-    if today_missing:
-        reason_parts.append(f"当天暂无成交数据，按3日ROAS {last_3d.roas:.2f} 替代当日判定")
+    if today_no_purchase:
+        reason_parts.append(f"当天无成交（购买0单），3日ROAS {last_3d.roas:.2f} 仅用于判断是否下调，不作为加预算依据")
+    elif today_missing:
+        reason_parts.append(f"当天暂无ROAS数据，按3日ROAS {last_3d.roas:.2f} 参考判定")
     
     # 查动作表
     base_action = "NO_CHANGE"
@@ -525,6 +528,11 @@ def evaluate_entity(
         base_action = scene_actions.get("default", "NO_CHANGE")
     
     action = base_action
+    
+    # 硬护栏：当天无成交不加预算（3日数据不能替代当天的放量依据）
+    if today_no_purchase and action in INCREASE_ACTIONS:
+        action = "NO_CHANGE"
+        reason_parts.append("当天无成交（购买0单），本档加预算被拦下，等当天出单再考虑放量")
     
     # 学习期限制（预算≥$200 不限制，走正常规则）
     if learning_status.lower() in {"learning", "learning limited", "learning_limited"}:
@@ -643,6 +651,10 @@ def explain_hold(
     reason_parts: list[str],
 ) -> str:
     """最终不调整（或收缩）时说明原因：NO_CHANGE 也要给理由"""
+    # 当天无成交拦加预算：这条最具体，优先说明
+    for p in reason_parts:
+        if "本档加预算被拦下" in p:
+            return p
     # 冷却/学习期/老客占比等硬限制优先引用具体记录
     if final_action == "COOLDOWN":
         for p in reason_parts:
