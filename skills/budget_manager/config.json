@@ -57,19 +57,18 @@
   },
   "scene_actions": {
     "scene_1_today_pass_3d_pass": {
-      "BULL": {
+      "Good": {
         "aggressive": "INCREASE_25",
         "normal": "INCREASE_20",
         "conservative": "INCREASE_15"
       },
-      "HEALTHY": {
+      "OK": {
         "aggressive": "INCREASE_20",
         "normal": "INCREASE_15",
         "conservative": "INCREASE_10"
       },
-      "NEUTRAL": "NO_CHANGE",
-      "BEAR": "NO_CHANGE",
-      "SEVERE_BEAR": "NO_CHANGE"
+      "Low": "NO_CHANGE",
+      "Critical": "NO_CHANGE"
     },
     "scene_2_today_pass_3d_neutral": {
       "default": "INCREASE_10"
@@ -94,8 +93,8 @@
       "default": "DECREASE_10"
     },
     "scene_8_today_below_3d_below": {
-      "BEAR": "DECREASE_15",
-      "SEVERE_BEAR": "DECREASE_25"
+      "Low": "DECREASE_15",
+      "Critical": "DECREASE_25"
     }
   },
   "sample_protection": {
@@ -107,5 +106,23 @@
     "max_same_direction_days": 3,
     "cooldown_days_after_streak": 2,
     "learning_max_adjustment_pct": 10
-  }
+  },
+  "regime_bands": [
+    [
+      "Good",
+      1.2
+    ],
+    [
+      "OK",
+      0.8
+    ],
+    [
+      "Low",
+      0.6
+    ],
+    [
+      "Critical",
+      null
+    ]
+  ]
 }
