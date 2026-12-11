@@ -562,6 +562,16 @@ def evaluate_entity(
         if cooldown_reason:
             reason_parts.append(cooldown_reason)
     
+    # 最低日预算地板：下调后不能低于地板，地板是底线，宁可不动
+    floor = Decimal(str(config.get("budget_floor_usd", 0) or 0))
+    if action in DECREASE_ACTIONS and current_budget is not None and floor > 0:
+        target_budget = current_budget * (1 + pct_from_action(action))
+        if current_budget <= floor or target_budget < floor:
+            action = "NO_CHANGE"
+            reason_parts.append(
+                f"当前预算${current_budget:.2f}，按本档下调后${target_budget:.2f}低于最低日预算地板${floor:.0f}，按地板保护不再下调"
+            )
+    
     # 最终不变/被收缩时，补一句具体原因（NO_CHANGE 也要说清为什么不动）
     hold_reason = ""
     if action != base_action or action in {"NO_CHANGE", "COOLDOWN"}:
@@ -654,6 +664,10 @@ def explain_hold(
     # 当天无成交拦加预算：这条最具体，优先说明
     for p in reason_parts:
         if "本档加预算被拦下" in p:
+            return p
+    # 地板保护：说明为什么不再下调
+    for p in reason_parts:
+        if "最低日预算地板" in p:
             return p
     # 冷却/学习期/老客占比等硬限制优先引用具体记录
     if final_action == "COOLDOWN":
