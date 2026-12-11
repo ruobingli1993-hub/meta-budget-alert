@@ -16,8 +16,19 @@
   "change_log_path": "logs/budget_changes.jsonl",
   "latest_budget_backup_path": "logs/latest_budget_backup.json",
   "performance_account_type": "performance",
-  "rtg_keywords": ["RTG", "Retargeting", "Remarketing", "Brand"],
-  "brand_keywords": ["Brand", "brand"],
+  "rtg_keywords": [
+    "RTG",
+    "Retargeting",
+    "Remarketing",
+    "Brand"
+  ],
+  "brand_keywords": [
+    "Brand",
+    "brand"
+  ],
+  "excluded_campaign_keywords": [
+    "tofu"
+  ],
   "allowed_actions": [
     "INCREASE_25",
     "INCREASE_20",
