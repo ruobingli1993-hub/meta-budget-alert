@@ -174,6 +174,17 @@ def load_rules_from_bitable(config: dict[str, Any]) -> dict[str, Any]:
             config["budget_floor_usd"] = float(rules_map["最低日预算地板"])
         if "老客预算占比上限" in rules_map:
             config["max_rtg_budget_ratio"] = float(rules_map["老客预算占比上限"].replace("%", "")) / 100
+        if "状态分档" in rules_map:
+            bands = rules.parse_regime_bands(rules_map["状态分档"])
+            if bands:
+                config["regime_bands"] = [[name, lower] for name, lower in bands]
+                span = " | ".join(
+                    f"{name}{'<' if lower is None else '>='}{'' if lower is None else f'{lower:g}'}"
+                    for name, lower in bands
+                )
+                print(f"状态分档: {span}（读自「状态分档」行）")
+            else:
+                print(f"Warning: 「状态分档」解析失败({rules_map['状态分档']!r})，按默认 Good/OK/Low/Critical 执行")
         
         print(f"当前模式: {config['mode']}, 总预算上限: ${config.get('budget_cap_usd', 'N/A')}")
         return config
