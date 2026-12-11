@@ -335,7 +335,16 @@ def analyze_account(provider: MetaDataProvider, account: Any, config: dict[str, 
         if run_id:
             audit.append_log(config, {"run_id": run_id, "mode": "preview", "event": "ACCOUNT_REGIME", **regime_inputs})
         print("Scanning Campaigns...")
-        campaigns = [item for item in provider.get_campaigns(account, meta=meta) if item.effective_status == "ACTIVE"]
+        exclude_keywords = [str(k).strip().lower() for k in config.get("excluded_campaign_keywords", []) if str(k).strip()]
+        all_campaigns = provider.get_campaigns(account, meta=meta)
+        skipped = [c.entity_name for c in all_campaigns if any(k in c.entity_name.lower() for k in exclude_keywords)]
+        if skipped:
+            print("排除不参与调价的campaign: " + ", ".join(skipped))
+        campaigns = [
+            item for item in all_campaigns
+            if item.effective_status == "ACTIVE"
+            and not any(k in item.entity_name.lower() for k in exclude_keywords)
+        ]
         print("Scanning Ad Sets...")
         adsets = [item for item in provider.get_adsets(account, meta=meta) if item.effective_status == "ACTIVE"]
     except Exception as exc:
