@@ -113,25 +113,96 @@ def determine_account_mode(total_roas: Decimal | None, config: dict[str, Any]) -
     return "normal"
 
 
+DEFAULT_REGIME_BANDS: list[tuple[str, float | None]] = [
+    ("Good", 1.2),
+    ("OK", 0.8),
+    ("Low", 0.6),
+    ("Critical", None),
+]
+
+
+def parse_regime_bands(text: str) -> list[tuple[str, float | None]] | None:
+    """解析「状态分档」单元格，格式：Good:>=1.2 | OK:>=0.8 | Low:>=0.6 | Critical:<0.6
+    约定：从高到低排列、只写下界，最后一段用 < 表示没有下界。
+    支持全角冒号/≥/＜。任何一段解析不出来就返回 None，由调用方保留默认值（宁可不改也不乱改）。
+    """
+    try:
+        normalized = (
+            str(text)
+            .replace("：", ":")
+            .replace("≥", ">=")
+            .replace("＞", ">")
+            .replace("＜", "<")
+            .replace("×", "")
+            .replace("｜", "|")
+            .replace("O K", "OK")
+        )
+        bands: list[tuple[str, float | None]] = []
+        for segment in normalized.split("|"):
+            segment = segment.strip()
+            if not segment:
+                continue
+            name, _, condition = segment.partition(":")
+            name = name.strip()
+            condition = condition.strip()
+            if not name or any(ch.isdigit() or ch in "><=." for ch in name):
+                return None
+            digits = "".join(ch for ch in condition if ch.isdigit() or ch == ".")
+            if condition.startswith("<"):
+                bands.append((name, None))
+                continue
+            if not digits:
+                return None
+            bands.append((name, float(digits)))
+        if len(bands) < 2:
+            return None
+        if bands[-1][1] is not None:
+            return None
+        values = [value for _, value in bands[:-1]]
+        if any(value is None for value in values):
+            return None
+        if any(values[i] <= values[i + 1] for i in range(len(values) - 1)):
+            return None
+        return bands
+    except Exception:
+        return None
+
+
+def regime_bands(config: dict[str, Any]) -> list[tuple[str, float | None]]:
+    raw = config.get("regime_bands")
+    if isinstance(raw, list) and raw:
+        try:
+            return [(str(name), (float(value) if value is not None else None)) for name, value in raw]
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_REGIME_BANDS
+
+
+def _band_span(lower: float | None, upper: float | None) -> str:
+    if lower is None and upper is not None:
+        return f"（<目标×{upper:g}）"
+    if lower is not None and upper is None:
+        return f"（≥目标×{lower:g}）"
+    if lower is not None and upper is not None:
+        return f"（目标×{lower:g}~{upper:g}）"
+    return ""
+
+
 def determine_entity_regime(roas_3d: Decimal | None, target_roas: Decimal, config: dict[str, Any]) -> tuple[str, str]:
-    """判断实体状态：BULL / HEALTHY / NEUTRAL / BEAR / SEVERE_BEAR，按目标比例算"""
+    """判断实体状态：Good / OK / Low / Critical，按 3 天 ROAS 相对目标的倍数分档（看表内「状态分档」）"""
     if roas_3d is None:
         return "DATA_INSUFFICIENT", "3天ROAS不可用"
-    
-    bull_threshold = target_roas * Decimal(str(config["regime_thresholds"]["bull_above_target_pct"]))
-    healthy_threshold = target_roas * Decimal(str(config["regime_thresholds"]["healthy_above_target_pct"]))
-    neutral_threshold = target_roas * Decimal(str(config["regime_thresholds"]["neutral_above_target_pct"]))
-    bear_threshold = target_roas * Decimal(str(config["regime_thresholds"]["bear_above_target_pct"]))
-    
-    if roas_3d >= bull_threshold:
-        return "BULL", f"3天ROAS {roas_3d:.2f} ≥ 目标{target_roas:.2f}×1.2"
-    if roas_3d >= healthy_threshold:
-        return "HEALTHY", f"3天ROAS {roas_3d:.2f} ≥ 目标{target_roas:.2f}"
-    if roas_3d >= neutral_threshold:
-        return "NEUTRAL", f"3天ROAS {roas_3d:.2f} ≥ 目标{target_roas:.2f}×0.8"
-    if roas_3d >= bear_threshold:
-        return "BEAR", f"3天ROAS {roas_3d:.2f} ≥ 目标{target_roas:.2f}×0.6"
-    return "SEVERE_BEAR", f"3天ROAS {roas_3d:.2f} < 目标{target_roas:.2f}×0.6"
+
+    bands = regime_bands(config)
+    ratio = roas_3d / target_roas if target_roas else Decimal("0")
+    for index, (name, lower) in enumerate(bands):
+        upper = bands[index - 1][1] if index > 0 else None
+        if lower is not None and ratio < Decimal(str(lower)):
+            continue
+        span = _band_span(lower, upper)
+        return name, f"3天ROAS {roas_3d:.2f}（目标{target_roas:.2f}的{ratio:.2f}倍）落在{name}档{span}"
+
+    return bands[-1][0], f"3天ROAS {roas_3d:.2f}（目标{target_roas:.2f}的{ratio:.2f}倍）"
 
 
 def determine_scene(today_roas: Decimal | None, roas_3d: Decimal | None, target_roas: Decimal) -> tuple[str, str]:
@@ -580,7 +651,7 @@ def evaluate_entity(
         base_action = scene_actions.get(account_mode, "NO_CHANGE")
         scene_base_action = base_action
     elif scene == "scene_8_today_below_3d_below":
-        # 场景8：当天和3天都较差，实体状态定基础档，模式再加减一档
+        # 场景8：当天和3天都较差，实体状态（Low/Critical）定基础档，模式再加减一档
         scene_base_action = scene_actions.get(entity_regime, "NO_CHANGE")
     else:
         # 其他场景用default做基础档
@@ -594,7 +665,7 @@ def evaluate_entity(
     action = base_action
     if base_action != scene_base_action:
         step_txt = "加大一档" if account_mode == "aggressive" else "减小一档"
-        reason_parts.append(f"{MODE_LABEL.get(account_mode, account_mode)}在基础档{scene_base_action}上{step_txt}到{base_action}")
+        reason_parts.append(f"{MODE_LABEL.get(account_mode, account_mode)}在场景基础档{scene_base_action}上{step_txt}到{base_action}")
     
     # 硬护栏：当天无成交不加预算（3日数据不能替代当天的放量依据）
     if today_no_purchase and action in INCREASE_ACTIONS:
@@ -694,16 +765,15 @@ SCENE_RULES: dict[str, tuple[str, str]] = {
     "scene_5_today_below_3d_pass": ("当天不达标 + 3天达标", "仅保守模式 -10%，其他模式不动"),
     "scene_6_today_neutral_3d_neutral": ("当天一般 + 3天一般", "保持不动"),
     "scene_7_today_below_3d_neutral": ("当天不达标 + 3天一般", "减预算 -10%"),
-    "scene_8_today_below_3d_below": ("当天不达标 + 3天不达标", "BEAR -15%；SEVERE_BEAR -25%"),
+    "scene_8_today_below_3d_below": ("当天不达标 + 3天不达标", "Low -15%；Critical -25%"),
     "scene_9_today_neutral_3d_below": ("当天一般 + 3天不达标", "保持不动（3天趋势差，不冒险）"),
 }
 
 REGIME_LABEL = {
-    "BULL": "BULL（3日ROAS≥目标×1.2）",
-    "HEALTHY": "HEALTHY（目标×1.0~1.2）",
-    "NEUTRAL": "NEUTRAL（目标×0.8~1.0）",
-    "BEAR": "BEAR（目标×0.6~0.8）",
-    "SEVERE_BEAR": "SEVERE_BEAR（<目标×0.6）",
+    "Good": "Good（3日ROAS≥目标×1.2）",
+    "OK": "OK（目标×0.8~1.2）",
+    "Low": "Low（目标×0.6~0.8）",
+    "Critical": "Critical（<目标×0.6）",
 }
 
 MODE_LABEL = {
@@ -764,7 +834,7 @@ def explain_hold(
     mode_cn = MODE_LABEL.get(account_mode, account_mode)
     
     if scene == "scene_1_today_pass_3d_pass":
-        return f"3日ROAS {roas_str}（目标×{ratio_str}）未达 HEALTHY 下限（目标×1.0），场景1只对 BULL/HEALTHY 加预算，此档不动"
+        return f"3日ROAS {roas_str}（目标×{ratio_str}）未达 OK 下限（目标×0.8），场景1只对 Good/OK 加预算，此档不动"
     if scene == "scene_3_today_pass_3d_below":
         return f"当天达标但3日ROAS {roas_str}（目标×{ratio_str}）低于目标×0.8，3天趋势差，场景3规则为保持不动"
     if scene == "scene_4_today_neutral_3d_pass":
@@ -774,7 +844,7 @@ def explain_hold(
     if scene == "scene_6_today_neutral_3d_neutral":
         return "当天和3天ROAS都在目标×0.8~1.0之间，场景6规则为保持不动"
     if scene == "scene_8_today_below_3d_below":
-        return f"当天和3天都不达标，但实体状态为{entity_regime}（不在BEAR/SEVERE_BEAR档），场景8不下调"
+        return f"当天和3天都不达标，但实体状态为{entity_regime}（不在Low/Critical档），场景8不下调"
     if scene == "scene_9_today_neutral_3d_below":
         return f"当天一般但3日ROAS {roas_str}（目标×{ratio_str}）低于目标×0.8，3天趋势差，规则表该组合按保守原则保持不动"
     return f"按规则{scene_label(scene) or scene}判定不做调整"
