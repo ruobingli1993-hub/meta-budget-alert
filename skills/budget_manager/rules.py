@@ -3,13 +3,34 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-# 冷却规则按北京时间判断"今天"：GitHub Actions 运行在 UTC，直接用 date.today() 会在北京 0-8 点差一天
+# 冷却规则必须按"广告账户所在时区的今天"判断：Meta 的当日/3日窗口都是账户时区，
+# 用北京时间切日会把同一个美国自然日的多次调价拆到两天，单日次数/累计幅度上限就失效。
 CST = timezone(timedelta(hours=8))
 
 
-def today_local() -> date:
+def today_local(tz_name: str | None = None) -> date:
+    if tz_name:
+        try:
+            return datetime.now(ZoneInfo(tz_name)).date()
+        except Exception:
+            pass
     return datetime.now(CST).date()
+
+
+def history_date(record: dict[str, Any], tz_name: str | None = None) -> date | None:
+    """把一条调价历史换算成账户时区的自然日"""
+    ts = record.get("_ts")
+    if ts and tz_name:
+        try:
+            return datetime.fromtimestamp(int(ts) / 1000, ZoneInfo(tz_name)).date()
+        except Exception:
+            pass
+    try:
+        return date.fromisoformat(str(record.get("date", "")))
+    except (ValueError, TypeError):
+        return None
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -296,25 +317,36 @@ def load_change_history(config: dict[str, Any]) -> list[dict[str, Any]]:
     return records
 
 
-def get_entity_today_changes(entity_id: str, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """获取某个实体今天的调整记录"""
-    today_str = today_local().isoformat()
-    return [r for r in history if r.get("entity_id") == entity_id and r.get("date") == today_str]
+def get_entity_today_changes(
+    entity_id: str,
+    history: list[dict[str, Any]],
+    tz_name: str | None = None,
+    today: date | None = None,
+) -> list[dict[str, Any]]:
+    """获取某个实体"账户时区今天"的调整记录"""
+    day = today or today_local(tz_name)
+    return [
+        r for r in history
+        if r.get("entity_id") == entity_id and history_date(r, tz_name) == day
+    ]
 
 
-def get_entity_recent_changes(entity_id: str, history: list[dict[str, Any]], days: int = 7) -> list[dict[str, Any]]:
-    """获取某个实体最近几天的调整记录"""
-    cutoff = today_local() - timedelta(days=days)
+def get_entity_recent_changes(
+    entity_id: str,
+    history: list[dict[str, Any]],
+    days: int = 7,
+    tz_name: str | None = None,
+    today: date | None = None,
+) -> list[dict[str, Any]]:
+    """获取某个实体最近几天（账户时区）的调整记录"""
+    cutoff = (today or today_local(tz_name)) - timedelta(days=days)
     result = []
     for r in history:
         if r.get("entity_id") != entity_id:
             continue
-        try:
-            r_date = date.fromisoformat(r.get("date", ""))
-            if r_date >= cutoff:
-                result.append(r)
-        except (ValueError, TypeError):
-            continue
+        r_date = history_date(r, tz_name)
+        if r_date and r_date >= cutoff:
+            result.append(r)
     return result
 
 
@@ -324,6 +356,8 @@ def check_cooldown_limits(
     current_budget: Decimal | None,
     config: dict[str, Any],
     history: list[dict[str, Any]] | None = None,
+    tz_name: str | None = None,
+    today: date | None = None,
 ) -> tuple[str, str]:
     """检查冷却时间限制，返回(最终动作, 原因)"""
     if action in NO_WRITE_ACTIONS:
@@ -335,7 +369,8 @@ def check_cooldown_limits(
     
     # 1. 单日最多调2次
     max_per_day = cooldown_config.get("max_adjustments_per_day", 2)
-    today_changes = get_entity_today_changes(entity_id, history)
+    day = today or today_local(tz_name)
+    today_changes = get_entity_today_changes(entity_id, history, tz_name=tz_name, today=day)
     if len(today_changes) >= max_per_day:
         return "COOLDOWN", f"今天已经调过{len(today_changes)}次了，达到上限{max_per_day}次"
     
@@ -350,13 +385,16 @@ def check_cooldown_limits(
     # 3. 连续同方向调整3天后冷却2天
     max_same_direction = cooldown_config.get("max_same_direction_days", 3)
     cooldown_days = cooldown_config.get("cooldown_days_after_streak", 2)
-    recent_changes = get_entity_recent_changes(entity_id, history, days=max_same_direction + cooldown_days)
+    recent_changes = get_entity_recent_changes(
+        entity_id, history, days=max_same_direction + cooldown_days, tz_name=tz_name, today=day
+    )
     
     # 按天分组，计算每天的净调整幅度
     from collections import defaultdict
     daily_net = defaultdict(Decimal)
     for r in recent_changes:
-        r_date = r.get("date", "")
+        d = history_date(r, tz_name)
+        r_date = d.isoformat() if d else ""
         try:
             pct = Decimal(str(r.get("adjustment_pct", 0)))
             daily_net[r_date] += pct
@@ -385,7 +423,7 @@ def check_cooldown_limits(
         # 看最后一次调整是哪天
         if sorted_dates:
             last_change_date = date.fromisoformat(sorted_dates[-1])
-            days_since_last = (today_local() - last_change_date).days
+            days_since_last = (day - last_change_date).days
             if days_since_last < cooldown_days:
                 cooldown_remaining = cooldown_days - days_since_last
                 in_cooldown = True
@@ -458,6 +496,7 @@ def evaluate_entity(
     config: dict[str, Any],
     rtg_budget_ratio: float = 0,
     change_history: list[dict[str, Any]] | None = None,
+    account_timezone: str | None = None,
 ) -> dict[str, Any]:
     reason_parts = []
     
@@ -586,6 +625,7 @@ def evaluate_entity(
             current_budget=current_budget,
             config=config,
             history=change_history,
+            tz_name=account_timezone,
         )
         if cooldown_reason:
             reason_parts.append(cooldown_reason)
