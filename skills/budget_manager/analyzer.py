@@ -379,11 +379,11 @@ def analyze_account(provider: MetaDataProvider, account: Any, config: dict[str, 
     for campaign in campaigns:
         has_campaign_budget = campaign.daily_budget is not None or campaign.lifetime_budget is not None
         if has_campaign_budget:
-            recs.append(analyze_entity(provider, account, campaign, None, "Campaign", "CBO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio))
+            recs.append(analyze_entity(provider, account, campaign, None, "Campaign", "CBO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio, account_timezone=meta.timezone_name))
             continue
         campaign_adsets = [row for row in adsets if row.campaign_id == campaign.entity_id and row.daily_budget is not None]
         for adset in campaign_adsets:
-            recs.append(analyze_entity(provider, account, campaign, adset, "Ad Set", "ABO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio))
+            recs.append(analyze_entity(provider, account, campaign, adset, "Ad Set", "ABO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio, account_timezone=meta.timezone_name))
     if not recs:
         recs.append(data_error_recommendation(account, f"Cannot identify actual budget level. Account regime: {account_regime}. {regime_reason}"))
     return recs
@@ -403,6 +403,7 @@ def analyze_entity(
     regime_inputs: dict[str, Any],
     config: dict[str, Any],
     rtg_budget_ratio: float = 0,
+    account_timezone: str | None = None,
 ) -> BudgetRecommendation:
     entity = adset or campaign
     provider_level = "adset" if adset else "campaign"
@@ -436,6 +437,7 @@ def analyze_entity(
             config=config,
             rtg_budget_ratio=rtg_budget_ratio,
             change_history=_execution_history(),
+            account_timezone=account_timezone,
         )
     return BudgetRecommendation(
         account_name=account.name,
