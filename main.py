@@ -381,6 +381,7 @@ def run_check_budget() -> int:
     any_alert_sent = False
     state_updated = False
     heartbeat_rows: list[tuple[str, str, Decimal, str | None]] = []
+    failed_accounts: list[tuple[str, str]] = []
 
     for account in ACCOUNTS:
         account_alert_sent = False
@@ -390,6 +391,7 @@ def run_check_budget() -> int:
             snapshot = api.get_budget_snapshot(account)
         except MetaAPIError as exc:
             had_error = True
+            failed_accounts.append((account.name, str(exc)[:120]))
             print("---")
             print(f"Account Name: {account.name}")
             print(f"HTTP Status Code: {exc.http_status_code or 'unavailable'}")
@@ -511,20 +513,29 @@ def run_check_budget() -> int:
         }
     )
 
-    if not any_alert_sent and not had_error:
+    if not any_alert_sent:
         print("No alert needed")
         today_str = check_completed.date().isoformat()
-        if state.get("last_heartbeat_date") != today_str and heartbeat_rows:
+        if state.get("last_heartbeat_date") != today_str and (heartbeat_rows or failed_accounts):
             try:
+                if failed_accounts:
+                    status_line = f"状态：{len(failed_accounts)}/{len(ACCOUNTS)} 个账户查询失败，其余账户余额健康"
+                else:
+                    status_line = f"状态：全部账户余额健康（共 {len(ACCOUNTS)} 个账户）"
                 lines = [
                     "Budget Alert 每日巡检",
                     f"日期：{today_str}",
-                    "状态：全部账户余额健康",
+                    status_line,
                     "",
                 ]
                 for name, currency, balance, days in heartbeat_rows:
                     bal = money(balance, currency)
                     lines.append(f"  · {name}：余额 {bal}，预计可跑 {days}")
+                if failed_accounts:
+                    lines.append("")
+                    lines.append("未取到数据（请人工核对该账户余额，避免漏充）：")
+                    for name, reason in failed_accounts:
+                        lines.append(f"  · {name}：{reason}")
                 lines.append("")
                 lines.append("系统每小时自动巡检，有异常会即时告警。")
                 FeishuWebhookClient().send_text("\n".join(lines))
