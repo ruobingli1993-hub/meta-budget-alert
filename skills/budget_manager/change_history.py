@@ -203,8 +203,7 @@ def load_executed_history(keep_days: int = 10) -> list[dict[str, Any]]:
 
     merged = kept + activities
     merged.sort(key=lambda r: (r["date"], r["_ts"]))
-    for r in merged:
-        r.pop("_ts", None)
+    # 保留 _ts：rules 侧要按广告账户时区重新换算自然日（美国账户的一天不等于北京的一天）
     if merged:
         by_src: dict[str, int] = {}
         for r in merged:
