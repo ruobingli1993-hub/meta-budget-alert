@@ -249,6 +249,27 @@ def proposed_budget(current_budget: Decimal | None, action: str, config: dict[st
     return new_budget.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+_MODE_STEP_INCREASE = ["INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"]
+_MODE_STEP_DECREASE = ["DECREASE_10", "DECREASE_15", "DECREASE_20", "DECREASE_25"]
+
+
+def apply_mode_step(action: str, account_mode: str) -> str:
+    """模式只做一档(5%)的方向修正：放量=加得更多/减得更少，保守=加得更少/减得更多。"""
+    if action in _MODE_STEP_INCREASE:
+        i = _MODE_STEP_INCREASE.index(action)
+        if account_mode == "aggressive":
+            return _MODE_STEP_INCREASE[min(i + 1, len(_MODE_STEP_INCREASE) - 1)]
+        if account_mode == "conservative":
+            return _MODE_STEP_INCREASE[max(i - 1, 0)]
+    elif action in _MODE_STEP_DECREASE:
+        i = _MODE_STEP_DECREASE.index(action)
+        if account_mode == "aggressive":
+            return _MODE_STEP_DECREASE[max(i - 1, 0)]
+        if account_mode == "conservative":
+            return _MODE_STEP_DECREASE[min(i + 1, len(_MODE_STEP_DECREASE) - 1)]
+    return action
+
+
 def learning_limited_action(action: str, current_budget: Decimal | None = None) -> str:
     # 预算超过$200就不限制学习期了
     if current_budget is not None and current_budget >= Decimal("200"):
@@ -507,27 +528,34 @@ def evaluate_entity(
     base_action = "NO_CHANGE"
     
     scene_actions = config["scene_actions"].get(scene, {})
+    scene_base_action = "NO_CHANGE"
     if scene == "scene_1_today_pass_3d_pass":
-        # 场景1：当天达标且3天达标，按实体状态和账户模式查
+        # 场景1：当天达标且3天达标，实体状态定基础档，模式再加减一档
         regime_actions = scene_actions.get(entity_regime, {})
         if isinstance(regime_actions, dict):
-            base_action = regime_actions.get(account_mode, "NO_CHANGE")
+            scene_base_action = regime_actions.get("normal") or regime_actions.get(account_mode, "NO_CHANGE")
         else:
-            base_action = regime_actions
-    elif scene == "scene_4_today_neutral_3d_pass":
-        # 场景4：当天一般但3天达标，按账户模式查
+            scene_base_action = regime_actions or "NO_CHANGE"
+    elif scene in {"scene_4_today_neutral_3d_pass", "scene_5_today_below_3d_pass"}:
+        # 场景4/5 是"只有某个模式才动手"的开关，不叠模式步进
         base_action = scene_actions.get(account_mode, "NO_CHANGE")
-    elif scene == "scene_5_today_below_3d_pass":
-        # 场景5：当天较差但3天达标，按账户模式查
-        base_action = scene_actions.get(account_mode, "NO_CHANGE")
+        scene_base_action = base_action
     elif scene == "scene_8_today_below_3d_below":
-        # 场景8：当天和3天都较差，按实体状态查
-        base_action = scene_actions.get(entity_regime, "NO_CHANGE")
+        # 场景8：当天和3天都较差，实体状态定基础档，模式再加减一档
+        scene_base_action = scene_actions.get(entity_regime, "NO_CHANGE")
     else:
-        # 其他场景直接用default
-        base_action = scene_actions.get("default", "NO_CHANGE")
+        # 其他场景用default做基础档
+        scene_base_action = scene_actions.get("default", "NO_CHANGE")
+    
+    if scene in {"scene_4_today_neutral_3d_pass", "scene_5_today_below_3d_pass"}:
+        base_action = scene_base_action
+    else:
+        base_action = apply_mode_step(scene_base_action, account_mode)
     
     action = base_action
+    if base_action != scene_base_action:
+        step_txt = "加大一档" if account_mode == "aggressive" else "减小一档"
+        reason_parts.append(f"{MODE_LABEL.get(account_mode, account_mode)}在基础档{scene_base_action}上{step_txt}到{base_action}")
     
     # 硬护栏：当天无成交不加预算（3日数据不能替代当天的放量依据）
     if today_no_purchase and action in INCREASE_ACTIONS:
@@ -562,14 +590,19 @@ def evaluate_entity(
         if cooldown_reason:
             reason_parts.append(cooldown_reason)
     
-    # 最低日预算地板：下调后不能低于地板，地板是底线，宁可不动
+    # 最低日预算地板：下调不得低于地板；能降就降到底板为止，已经在地板上就保持不动
     floor = Decimal(str(config.get("budget_floor_usd", 0) or 0))
+    floor_target: Decimal | None = None
     if action in DECREASE_ACTIONS and current_budget is not None and floor > 0:
         target_budget = current_budget * (1 + pct_from_action(action))
-        if current_budget <= floor or target_budget < floor:
+        if current_budget <= floor:
             action = "NO_CHANGE"
+            reason_parts.append(f"当前预算${current_budget:.2f}已在地板${floor:.0f}及以下，不再下调")
+        elif target_budget < floor:
+            floor_target = floor
+            actual_pct = (floor / current_budget - 1) * 100
             reason_parts.append(
-                f"当前预算${current_budget:.2f}，按本档下调后${target_budget:.2f}低于最低日预算地板${floor:.0f}，按地板保护不再下调"
+                f"本档下调后${target_budget:.2f}低于最低日预算地板${floor:.0f}，只降到地板${floor:.0f}（实际{actual_pct:.1f}%）"
             )
     
     # 最终不变/被收缩时，补一句具体原因（NO_CHANGE 也要说清为什么不动）
@@ -590,13 +623,18 @@ def evaluate_entity(
     reason = build_decision_reason(today, last_3d, avg_7d, target_roas, scene, entity_regime, account_mode, base_action, action, reason_parts, hold_reason)
     
     final_pct = pct_from_action(action)
+    if floor_target is not None and current_budget:
+        final_pct = floor_target / current_budget - 1
     
     # 构建返回字典
     proposed_new_budget = None
     adjustment_percentage = 0
     if current_budget and action not in NO_WRITE_ACTIONS:
-        proposed_new_budget = current_budget * (1 + final_pct)
-        adjustment_percentage = float(final_pct * 100)
+        if floor_target is not None:
+            proposed_new_budget = floor_target.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        else:
+            proposed_new_budget = current_budget * (1 + final_pct)
+        adjustment_percentage = round(float(final_pct * 100), 2)
     
     return {
         "proposed_action": action,
@@ -667,7 +705,7 @@ def explain_hold(
             return p
     # 地板保护：说明为什么不再下调
     for p in reason_parts:
-        if "最低日预算地板" in p:
+        if "地板" in p:
             return p
     # 冷却/学习期/老客占比等硬限制优先引用具体记录
     if final_action == "COOLDOWN":
