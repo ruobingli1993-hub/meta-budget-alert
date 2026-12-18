@@ -117,17 +117,12 @@ def is_rtg(name):
     return any(k in low for k in RTG_KEYWORDS)
 
 
-def plan_drop(current_budget, name):
-    """返回 (新预算 or None, 原因)"""
+def plan_drop(current_budget, name, floor=FLOOR):
+    """返回 (新预算 or None, 原因)。本次一次性控量已确认破例，不设地板。"""
     if not current_budget:
         return None, "无日预算（可能用系列预算/CBO）"
     cur = current_budget / 100.0
     tgt = round(cur * (1 - DROP), 2)
-    if tgt < FLOOR:
-        if cur >= FLOOR:
-            tgt = FLOOR
-        else:
-            return None, f"当前${cur:.2f}已低于地板${FLOOR:.0f}，不再降"
     if round(tgt, 2) >= round(cur, 2):
         return None, "降幅无变化"
     return int(round(tgt * 100)), f"${cur:.2f} → ${tgt:.2f}（{(tgt/cur-1)*100:+.1f}%）"
