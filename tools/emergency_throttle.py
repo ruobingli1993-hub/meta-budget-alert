@@ -162,7 +162,7 @@ def _run_account(report, acc_name, act_id):
         tz = acc.get("timezone_name")
         camps = paginate(
             f"act_{act_id}/campaigns",
-            fields="id,name,status,effective_status,daily_budget,lifetime_budget,objective",
+            fields="id,name,status,effective_status,daily_budget,lifetime_budget,objective,updated_time",
             limit=300,
         )
         camp_ins = parse_insights(
@@ -177,7 +177,7 @@ def _run_account(report, acc_name, act_id):
         )
         adsets = paginate(
             f"act_{act_id}/adsets",
-            fields="id,name,campaign_id,status,effective_status,daily_budget,optimization_goal",
+            fields="id,name,campaign_id,status,effective_status,daily_budget,optimization_goal,updated_time",
             limit=500,
         )
         adset_ins = parse_insights(
@@ -216,6 +216,7 @@ def _run_account(report, acc_name, act_id):
                 "name": name,
                 "campaign_name": parent_name,
                 "status": ent.get("effective_status"),
+                "updated_time": ent.get("updated_time"),
                 "spend": round(spend, 2),
                 "purchase_value": round(pv, 2),
                 "purchases": round(pn, 2),
