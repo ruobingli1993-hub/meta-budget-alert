@@ -82,11 +82,11 @@ def money(v):
         return 0.0
 
 
-def parse_insights(rows):
+def parse_insights(rows, key_field="campaign_id"):
     """{id: (spend, purchase_value, purchases)}"""
     res = {}
     for row in rows:
-        key = row.get("campaign_id") or row.get("adset_id") or row.get("id")
+        key = row.get(key_field) or row.get("id")
         spend = money(row.get("spend"))
         pv = 0.0
         pn = 0.0
@@ -172,7 +172,8 @@ def _run_account(report, acc_name, act_id):
                 date_preset="today",
                 fields="campaign_id,campaign_name,spend,actions,action_values",
                 limit=300,
-            )
+            ),
+            "campaign_id",
         )
         adsets = paginate(
             f"act_{act_id}/adsets",
@@ -186,7 +187,8 @@ def _run_account(report, acc_name, act_id):
                 date_preset="today",
                 fields="adset_id,adset_name,campaign_id,spend,actions,action_values",
                 limit=500,
-            )
+            ),
+            "adset_id",
         )
 
         camp_map = {c["id"]: c for c in camps}
@@ -214,6 +216,9 @@ def _run_account(report, acc_name, act_id):
             }
             if is_upper(name):
                 row.update(action="SKIP", reason="上层广告（品牌/认知）")
+                return row
+            if ent.get("effective_status") != "ACTIVE":
+                row.update(action="SKIP", reason=f"非投放中（{ent.get('effective_status')}）")
                 return row
             if not under:
                 row.update(action="SKIP", reason="ROI 达标或无花费")
@@ -254,8 +259,6 @@ def _run_account(report, acc_name, act_id):
             parent = camp_map.get(a.get("campaign_id"), {})
             if is_upper(parent.get("name")) or is_upper(a.get("name")):
                 continue
-            if a.get("effective_status") not in ("ACTIVE", "CAMPAIGN_PAUSED", None):
-                pass
             rows.append(
                 judge_and_act("adset", a, adset_ins, parent.get("name"))
             )
