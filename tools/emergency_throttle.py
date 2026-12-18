@@ -191,6 +191,16 @@ def _run_account(report, acc_name, act_id):
             "adset_id",
         )
 
+        acc_ins = parse_insights(
+            [dict(x, campaign_id="__acc__") for x in paginate(
+                f"act_{act_id}/insights",
+                date_preset="today",
+                fields="spend,actions,action_values",
+                limit=10,
+            )],
+            "campaign_id",
+        ).get("__acc__", (0.0, 0.0, 0.0))
+
         camp_map = {c["id"]: c for c in camps}
         rows = []
 
@@ -269,6 +279,8 @@ def _run_account(report, acc_name, act_id):
                 "account_id": act_id,
                 "timezone": tz,
                 "campaigns_total": len(camps),
+                "account_spend_today": round(acc_ins[0], 2),
+                "account_purchase_value_today": round(acc_ins[1], 2),
                 "adsets_total": len(adsets),
                 "rows": rows,
             }
