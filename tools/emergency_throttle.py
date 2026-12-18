@@ -100,6 +100,13 @@ def parse_insights(rows):
     return res
 
 
+def budget_cents(ent):
+    try:
+        return int(float(ent.get("daily_budget") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def is_upper(name):
     low = (name or "").lower()
     return any(k.lower() in low for k in UPPER_KEYWORDS)
@@ -141,6 +148,16 @@ def main():
     report = {"apply": APPLY, "accounts": []}
 
     for acc_name, act_id in ACCOUNTS:
+        try:
+            _run_account(report, acc_name, act_id)
+        except Exception as exc:  # noqa: BLE001
+            report["accounts"].append({"account": acc_name, "account_id": act_id, "error": f"{type(exc).__name__}: {exc}"})
+
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+
+
+def _run_account(report, acc_name, act_id):
+    if True:
         acc = _req(f"act_{act_id}", {"fields": "name,currency,timezone_name"})
         tz = acc.get("timezone_name")
         camps = paginate(
@@ -193,9 +210,7 @@ def main():
                 "roas": round(roas, 3) if roas is not None else None,
                 "target": target,
                 "under": under,
-                "budget_before": (ent.get("daily_budget") or 0) / 100.0
-                if ent.get("daily_budget")
-                else None,
+                "budget_before": (budget_cents(ent) / 100.0) if budget_cents(ent) else None,
             }
             if is_upper(name):
                 row.update(action="SKIP", reason="上层广告（品牌/认知）")
@@ -203,7 +218,7 @@ def main():
             if not under:
                 row.update(action="SKIP", reason="ROI 达标或无花费")
                 return row
-            new_cents, why = plan_drop(int(ent.get("daily_budget") or 0), name)
+            new_cents, why = plan_drop(budget_cents(ent), name)
             if new_cents is None:
                 row.update(action="SKIP", reason=why)
                 return row
@@ -227,9 +242,7 @@ def main():
                         "id": c["id"],
                         "name": c.get("name"),
                         "status": c.get("effective_status"),
-                        "budget_before": (c.get("daily_budget") or 0) / 100.0
-                        if c.get("daily_budget")
-                        else None,
+                        "budget_before": (budget_cents(c) / 100.0) if budget_cents(c) else None,
                         "action": "SKIP",
                         "reason": "上层广告（品牌/认知）—— 整条跳过",
                     }
@@ -258,7 +271,6 @@ def main():
             }
         )
 
-    print(json.dumps(report, ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":
