@@ -1,28 +1,28 @@
 {
- "updated_utc": "2026-12-03T07:21:29Z",
+ "updated_utc": "2026-12-22T01:42:47Z",
  "meta": {
   "QMDT": {
-   "budget": 1658.0,
-   "campaign_level": 1550.0,
-   "adset_level": 108.0,
+   "budget": 1155.0,
+   "campaign_level": 1075.0,
+   "adset_level": 80.0,
    "campaigns": 3,
-   "adsets": 4,
+   "adsets": 7,
    "excluded": []
   },
   "销售三部": {
-   "budget": 170.0,
+   "budget": 40.0,
    "campaign_level": 0.0,
-   "adset_level": 170.0,
+   "adset_level": 40.0,
    "campaigns": 1,
-   "adsets": 2,
+   "adsets": 1,
    "excluded": []
   },
   "Jelenew+": {
-   "budget": 240.0,
-   "campaign_level": 240.0,
+   "budget": 302.0,
+   "campaign_level": 302.0,
    "adset_level": 0.0,
-   "campaigns": 2,
-   "adsets": 2,
+   "campaigns": 3,
+   "adsets": 5,
    "excluded": [
     "tofu"
    ]
@@ -49,5 +49,7 @@
     }
    }
   }
- }
+ },
+ "google_updated_utc": "2026-12-03T07:21:29Z",
+ "google_error": "RefreshError: ('invalid_grant: Bad Request', {'error': 'invalid_grant', 'error_description': 'Bad Request'})"
 }
