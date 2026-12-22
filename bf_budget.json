@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-22T01:42:47Z",
+ "updated_utc": "2026-12-22T04:21:17Z",
  "meta": {
   "QMDT": {
    "budget": 1155.0,
@@ -29,14 +29,14 @@
   }
  },
  "google": {
-  "mai": 750.12,
-  "nonmai": 1186.7,
+  "mai": 748.19,
+  "nonmai": 1650.0,
   "per_account": {
    "8385977843": {
-    "mai": 750.12,
-    "nonmai": 1184.7,
+    "mai": 748.19,
+    "nonmai": 1648.0,
     "count": {
-     "mai": 18,
+     "mai": 20,
      "nonmai": 24
     }
    },
@@ -50,6 +50,5 @@
    }
   }
  },
- "google_updated_utc": "2026-12-03T07:21:29Z",
- "google_error": "RefreshError: ('invalid_grant: Bad Request', {'error': 'invalid_grant', 'error_description': 'Bad Request'})"
+ "google_updated_utc": "2026-12-22T04:21:17Z"
 }
