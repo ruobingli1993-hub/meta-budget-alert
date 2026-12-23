@@ -1,9 +1,9 @@
 {
- "updated_utc": "2026-12-23T14:34:57Z",
+ "updated_utc": "2026-12-23T16:21:19Z",
  "meta": {
   "QMDT": {
-   "budget": 1043.07,
-   "campaign_level": 963.07,
+   "budget": 1093.17,
+   "campaign_level": 1013.17,
    "adset_level": 80.0,
    "campaigns": 3,
    "adsets": 7,
@@ -50,5 +50,5 @@
    }
   }
  },
- "google_updated_utc": "2026-12-23T14:34:57Z"
+ "google_updated_utc": "2026-12-23T16:21:19Z"
 }
