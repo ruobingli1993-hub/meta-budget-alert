@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-23T16:21:19Z",
+ "updated_utc": "2026-12-23T20:22:31Z",
  "meta": {
   "QMDT": {
    "budget": 1093.17,
@@ -29,11 +29,11 @@
   }
  },
  "google": {
-  "mai": 555.26,
+  "mai": 617.77,
   "nonmai": 1271.0,
   "per_account": {
    "8385977843": {
-    "mai": 555.26,
+    "mai": 617.77,
     "nonmai": 1269.0,
     "count": {
      "mai": 20,
@@ -50,5 +50,5 @@
    }
   }
  },
- "google_updated_utc": "2026-12-23T16:21:19Z"
+ "google_updated_utc": "2026-12-23T20:22:31Z"
 }
