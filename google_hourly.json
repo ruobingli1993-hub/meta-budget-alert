@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-23T12:24:17Z",
+ "updated_utc": "2026-12-23T16:22:37Z",
  "accounts": {
   "8385977843": {
    "name": "jelenew-Q&M",
@@ -16,52 +16,52 @@
   {
    "hour": 0,
    "mai": 21.26,
-   "nonmai": 19.03
+   "nonmai": 19.05
   },
   {
    "hour": 1,
    "mai": 11.73,
-   "nonmai": 10.57
+   "nonmai": 10.59
   },
   {
    "hour": 2,
    "mai": 14.67,
-   "nonmai": 8.77
+   "nonmai": 8.88
   },
   {
    "hour": 3,
    "mai": 6.65,
-   "nonmai": 27.13
+   "nonmai": 28.13
   },
   {
    "hour": 4,
-   "mai": 11.68,
-   "nonmai": 10.02
+   "mai": 12.16,
+   "nonmai": 10.07
   },
   {
    "hour": 5,
-   "mai": 0.16,
-   "nonmai": 0.19
+   "mai": 45.62,
+   "nonmai": 22.24
   },
   {
    "hour": 6,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 11.07,
+   "nonmai": 43.59
   },
   {
    "hour": 7,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 12.87,
+   "nonmai": 15.15
   },
   {
    "hour": 8,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 4.77,
+   "nonmai": 14.3
   },
   {
    "hour": 9,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 0.39,
+   "nonmai": 0.03
   },
   {
    "hour": 10,
@@ -143,27 +143,43 @@
    "hours": {
     "0": {
      "mai": 21.26,
-     "nonmai": 17.37
+     "nonmai": 17.38
     },
     "1": {
      "mai": 11.73,
-     "nonmai": 10.18
+     "nonmai": 10.21
     },
     "2": {
      "mai": 14.67,
-     "nonmai": 8.77
+     "nonmai": 8.88
     },
     "3": {
      "mai": 6.65,
-     "nonmai": 27.13
+     "nonmai": 28.13
     },
     "4": {
-     "mai": 11.68,
-     "nonmai": 10.02
+     "mai": 12.16,
+     "nonmai": 10.07
     },
     "5": {
-     "mai": 0.16,
-     "nonmai": 0.19
+     "mai": 45.62,
+     "nonmai": 22.24
+    },
+    "6": {
+     "mai": 11.07,
+     "nonmai": 43.59
+    },
+    "7": {
+     "mai": 12.87,
+     "nonmai": 15.15
+    },
+    "8": {
+     "mai": 4.77,
+     "nonmai": 14.3
+    },
+    "9": {
+     "mai": 0.39,
+     "nonmai": 0.03
     }
    },
    "yday": "2026-12-22",
@@ -416,7 +432,7 @@
   }
  ],
  "totals": {
-  "mai": 66.15,
-  "nonmai": 75.71
+  "mai": 141.19,
+  "nonmai": 172.02
  }
 }
