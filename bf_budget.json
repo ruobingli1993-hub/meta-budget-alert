@@ -1,20 +1,20 @@
 {
- "updated_utc": "2026-12-24T04:22:40Z",
+ "updated_utc": "2026-12-24T08:07:31Z",
  "meta": {
   "QMDT": {
-   "budget": 1093.17,
-   "campaign_level": 1013.17,
+   "budget": 1038.05,
+   "campaign_level": 958.05,
    "adset_level": 80.0,
    "campaigns": 3,
    "adsets": 7,
    "excluded": []
   },
   "销售三部": {
-   "budget": 40.0,
+   "budget": 0.0,
    "campaign_level": 0.0,
-   "adset_level": 40.0,
-   "campaigns": 1,
-   "adsets": 1,
+   "adset_level": 0.0,
+   "campaigns": 0,
+   "adsets": 0,
    "excluded": []
   },
   "Jelenew+": {
@@ -50,5 +50,5 @@
    }
   }
  },
- "google_updated_utc": "2026-12-24T04:22:40Z"
+ "google_updated_utc": "2026-12-24T08:07:31Z"
 }
