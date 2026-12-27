@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-27T12:23:39Z",
+ "updated_utc": "2026-12-27T16:08:01Z",
  "accounts": {
   "8385977843": {
    "name": "jelenew-Q&M",
@@ -16,47 +16,47 @@
   {
    "hour": 0,
    "mai": 14.71,
-   "nonmai": 22.34
+   "nonmai": 22.36
   },
   {
    "hour": 1,
    "mai": 7.87,
-   "nonmai": 27.79
+   "nonmai": 27.81
   },
   {
    "hour": 2,
    "mai": 20.91,
-   "nonmai": 23.0
+   "nonmai": 23.01
   },
   {
    "hour": 3,
    "mai": 33.99,
-   "nonmai": 27.73
+   "nonmai": 29.1
   },
   {
    "hour": 4,
    "mai": 8.36,
-   "nonmai": 31.35
+   "nonmai": 31.68
   },
   {
    "hour": 5,
-   "mai": 0.0,
-   "nonmai": 3.62
+   "mai": 18.2,
+   "nonmai": 61.48
   },
   {
    "hour": 6,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 23.37,
+   "nonmai": 64.32
   },
   {
    "hour": 7,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 47.46,
+   "nonmai": 71.55
   },
   {
    "hour": 8,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 4.72,
+   "nonmai": 26.36
   },
   {
    "hour": 9,
@@ -143,27 +143,39 @@
    "hours": {
     "0": {
      "mai": 14.71,
-     "nonmai": 20.44
+     "nonmai": 20.45
     },
     "1": {
      "mai": 7.87,
-     "nonmai": 27.79
+     "nonmai": 27.81
     },
     "2": {
      "mai": 20.91,
-     "nonmai": 23.0
+     "nonmai": 23.01
     },
     "3": {
      "mai": 33.99,
-     "nonmai": 27.73
+     "nonmai": 29.1
     },
     "4": {
      "mai": 8.36,
-     "nonmai": 31.35
+     "nonmai": 31.68
     },
     "5": {
-     "mai": 0.0,
-     "nonmai": 3.62
+     "mai": 18.2,
+     "nonmai": 61.48
+    },
+    "6": {
+     "mai": 23.37,
+     "nonmai": 64.32
+    },
+    "7": {
+     "mai": 47.46,
+     "nonmai": 71.55
+    },
+    "8": {
+     "mai": 4.72,
+     "nonmai": 26.36
     }
    },
    "yday": "2026-12-26",
@@ -226,7 +238,7 @@
     },
     "14": {
      "mai": 12.46,
-     "nonmai": 57.56
+     "nonmai": 57.58
     },
     "15": {
      "mai": 36.36,
@@ -367,7 +379,7 @@
   {
    "hour": 14,
    "mai": 12.46,
-   "nonmai": 57.56
+   "nonmai": 57.58
   },
   {
    "hour": 15,
@@ -416,7 +428,7 @@
   }
  ],
  "totals": {
-  "mai": 85.83,
-  "nonmai": 135.83
+  "mai": 179.59,
+  "nonmai": 357.65
  }
 }
