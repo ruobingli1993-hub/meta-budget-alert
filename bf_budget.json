@@ -1,9 +1,9 @@
 {
- "updated_utc": "2026-12-29T00:23:44Z",
+ "updated_utc": "2026-12-29T03:23:16Z",
  "meta": {
   "QMDT": {
-   "budget": 902.0,
-   "campaign_level": 822.0,
+   "budget": 977.0,
+   "campaign_level": 897.0,
    "adset_level": 80.0,
    "campaigns": 3,
    "adsets": 6,
@@ -18,8 +18,8 @@
    "excluded": []
   },
   "Jelenew+": {
-   "budget": 235.0,
-   "campaign_level": 235.0,
+   "budget": 268.0,
+   "campaign_level": 268.0,
    "adset_level": 0.0,
    "campaigns": 3,
    "adsets": 5,
@@ -30,11 +30,11 @@
  },
  "google": {
   "mai": 556.91,
-  "nonmai": 1005.0,
+  "nonmai": 985.0,
   "per_account": {
    "8385977843": {
     "mai": 556.91,
-    "nonmai": 1003.0,
+    "nonmai": 983.0,
     "count": {
      "mai": 20,
      "nonmai": 23
@@ -50,5 +50,5 @@
    }
   }
  },
- "google_updated_utc": "2026-12-29T00:23:44Z"
+ "google_updated_utc": "2026-12-29T03:23:16Z"
 }
