@@ -166,8 +166,31 @@ def load_rules_from_bitable(config: dict[str, Any]) -> dict[str, Any]:
             config["budget_floor_usd"] = float(rules_map["最低日预算地板"])
         if "老客预算占比上限" in rules_map:
             config["max_rtg_budget_ratio"] = float(rules_map["老客预算占比上限"].replace("%", "")) / 100
+        # 下面几项原来只写在 config.json 里，表里改了不生效；这里补上表 → config 的映射
+        if "3天最低花费门槛" in rules_map:
+            config.setdefault("sample_protection", {})["last_3d_spend_min"] = float(
+                rules_map["3天最低花费门槛"].replace("$", "").replace(",", "")
+            )
+        if "24h内最高调整次数" in rules_map:
+            config.setdefault("cooldown", {})["max_adjustments_per_day"] = int(
+                float(rules_map["24h内最高调整次数"])
+            )
+        if "连续同方向调整3天后冷却" in rules_map:
+            config.setdefault("cooldown", {})["cooldown_days_after_streak"] = int(
+                float(rules_map["连续同方向调整3天后冷却"])
+            )
+        if "24h内最高调整幅度" in rules_map:
+            config.setdefault("cooldown", {})["max_daily_change_pct"] = float(
+                rules_map["24h内最高调整幅度"].replace("±", "").replace("%", "").strip()
+            ) / 100
         
-        print(f"当前模式: {config['mode']}, 总预算上限: ${config.get('budget_cap_usd', 'N/A')}")
+        print(
+            f"当前模式: {config['mode']}, 总预算上限: ${config.get('budget_cap_usd', 'N/A')}, "
+            f"地板 ${config.get('budget_floor_usd', 'N/A')}, "
+            f"3天门槛 ${config.get('sample_protection', {}).get('last_3d_spend_min', 'N/A')}, "
+            f"24h次数 {config.get('cooldown', {}).get('max_adjustments_per_day', 'N/A')}, "
+            f"同向冷却 {config.get('cooldown', {}).get('cooldown_days_after_streak', 'N/A')}天"
+        )
         return config
         
     except Exception as e:
