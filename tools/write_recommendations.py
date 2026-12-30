@@ -493,7 +493,7 @@ def send_approval_notification(recommendations, written_count: int, run_id: str)
         f"**分账户**\n"
         + ("\n".join(acct_lines) if acct_lines else "暂无账户数据")
         + f"\n\n**预算概况**\n"
-        f"当前总预算 ${total_current_budget:.0f} → 建议总预算 ${total_new_budget:.0f}（{budget_change_pct:+.1f}%）；总预算cap ${total_budget_cap}"
+        f"当前总预算 ${total_current_budget:.0f} → 建议总预算 ${total_new_budget:.0f}（{budget_change_pct:+.1f}%）；总预算cap ${total_budget_cap:.0f}"
     )
 
     # 消息卡片
