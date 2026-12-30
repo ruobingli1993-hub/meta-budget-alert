@@ -21,14 +21,6 @@ from skills.budget_manager import rules
 logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 
-# 「当前模式」支持中文写法
-MODE_ALIASES = {
-    "激进": "aggressive",
-    "放量": "aggressive",
-    "正常": "normal",
-    "保守": "conservative",
-}
-
 _EXEC_HISTORY: list[dict[str, Any]] | None = None
 
 
@@ -174,17 +166,6 @@ def load_rules_from_bitable(config: dict[str, Any]) -> dict[str, Any]:
             config["budget_floor_usd"] = float(rules_map["最低日预算地板"])
         if "老客预算占比上限" in rules_map:
             config["max_rtg_budget_ratio"] = float(rules_map["老客预算占比上限"].replace("%", "")) / 100
-        if "状态分档" in rules_map:
-            bands = rules.parse_regime_bands(rules_map["状态分档"])
-            if bands:
-                config["regime_bands"] = [[name, lower] for name, lower in bands]
-                span = " | ".join(
-                    f"{name}{'<' if lower is None else '>='}{'' if lower is None else f'{lower:g}'}"
-                    for name, lower in bands
-                )
-                print(f"状态分档: {span}（读自「状态分档」行）")
-            else:
-                print(f"Warning: 「状态分档」解析失败({rules_map['状态分档']!r})，按默认 Good/OK/Low/Critical 执行")
         
         print(f"当前模式: {config['mode']}, 总预算上限: ${config.get('budget_cap_usd', 'N/A')}")
         return config
@@ -249,19 +230,28 @@ def preview() -> dict[str, Any]:
         target_roas = rtg_ratio * target_rtg + (1 - rtg_ratio) * target_non_rtg
         
         threshold = Decimal(str(config.get("auto_mode_threshold", 0.25)))
-        
-        # 综合判断：3天为主，今天为辅
-        # 3天ROI超过目标25%，且今天ROI也不错（不低于目标的80%）→ 放量模式
-        if roas_3d > target_roas * (1 + threshold) and roas_today >= target_roas * Decimal("0.8"):
+
+        # 当天表现占主导：当日有成交且花费够量时，用「当天×60% + 3天×40%」的加权ROI判模式
+        td_cfg = config.get("today_dominant") or {}
+        blend = Decimal(str(td_cfg.get("account_mode_blend", 0)))
+        min_today_spend = Decimal(str(td_cfg.get("account_mode_min_today_spend_usd", 50)))
+        if blend > 0 and total_today_spend >= min_today_spend and roas_today > 0:
+            judge_roas = roas_3d * (1 - blend) + roas_today * blend
+            blend_note = f"；当日权重{blend:.0%}，加权ROI {judge_roas:.2f}（3天{roas_3d:.2f}／今天{roas_today:.2f}）"
+        else:
+            judge_roas = roas_3d
+            blend_note = f"；3天ROI {roas_3d:.2f}、今天{roas_today:.2f}（当日样本不足，按3天判模式）"
+
+        # 综合判断：当天为主，3天为辅
+        if judge_roas > target_roas * (1 + threshold):
             auto_mode = "aggressive"
-            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f} | 3天ROI {roas_3d:.2f} > 目标*1.25，今天{roas_today:.2f}也不错，自动切换为放量模式"
-        # 3天ROI低于目标25%，且今天ROI也差（不高于目标的120%）→ 保守模式
-        elif roas_3d < target_roas * (1 - threshold) and roas_today <= target_roas * Decimal("1.2"):
+            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f}{blend_note}，高于目标*{1+threshold:.2f}，自动切换为放量模式"
+        elif judge_roas < target_roas * (1 - threshold):
             auto_mode = "conservative"
-            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f} | 3天ROI {roas_3d:.2f} < 目标*0.75，今天{roas_today:.2f}也偏差，自动切换为保守模式"
+            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f}{blend_note}，低于目标*{1-threshold:.2f}，自动切换为保守模式"
         else:
             auto_mode = "normal"
-            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f} | 3天ROI {roas_3d:.2f}、今天{roas_today:.2f}在目标范围内，保持正常模式"
+            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f}{blend_note}，在目标范围内，保持正常模式"
         
         print(f"Auto mode: {auto_mode} - {mode_reason}")
         config["mode"] = auto_mode  # 写回config，供后续规则使用
@@ -279,7 +269,7 @@ def preview() -> dict[str, Any]:
     if total_current_budget >= budget_cap:
         print(f"总预算已达上限: ${total_current_budget} >= ${budget_cap}，所有加预算建议改为NO_CHANGE")
         for rec in recommendations:
-            if rec.proposed_action in {"INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"}:
+            if str(rec.proposed_action).startswith("INCREASE"):
                 rec.proposed_action = "NO_CHANGE"
                 rec.proposed_new_budget = rec.current_budget  # 建议预算=当前预算
                 rec.adjustment_percentage = "0"
@@ -346,16 +336,7 @@ def analyze_account(provider: MetaDataProvider, account: Any, config: dict[str, 
         if run_id:
             audit.append_log(config, {"run_id": run_id, "mode": "preview", "event": "ACCOUNT_REGIME", **regime_inputs})
         print("Scanning Campaigns...")
-        exclude_keywords = [str(k).strip().lower() for k in config.get("excluded_campaign_keywords", []) if str(k).strip()]
-        all_campaigns = provider.get_campaigns(account, meta=meta)
-        skipped = [c.entity_name for c in all_campaigns if any(k in c.entity_name.lower() for k in exclude_keywords)]
-        if skipped:
-            print("排除不参与调价的campaign: " + ", ".join(skipped))
-        campaigns = [
-            item for item in all_campaigns
-            if item.effective_status == "ACTIVE"
-            and not any(k in item.entity_name.lower() for k in exclude_keywords)
-        ]
+        campaigns = [item for item in provider.get_campaigns(account, meta=meta) if item.effective_status == "ACTIVE"]
         print("Scanning Ad Sets...")
         adsets = [item for item in provider.get_adsets(account, meta=meta) if item.effective_status == "ACTIVE"]
     except Exception as exc:
@@ -390,14 +371,73 @@ def analyze_account(provider: MetaDataProvider, account: Any, config: dict[str, 
     for campaign in campaigns:
         has_campaign_budget = campaign.daily_budget is not None or campaign.lifetime_budget is not None
         if has_campaign_budget:
-            recs.append(analyze_entity(provider, account, campaign, None, "Campaign", "CBO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio, account_timezone=meta.timezone_name))
+            recs.append(analyze_entity(provider, account, campaign, None, "Campaign", "CBO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio))
             continue
         campaign_adsets = [row for row in adsets if row.campaign_id == campaign.entity_id and row.daily_budget is not None]
         for adset in campaign_adsets:
-            recs.append(analyze_entity(provider, account, campaign, adset, "Ad Set", "ABO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio, account_timezone=meta.timezone_name))
+            recs.append(analyze_entity(provider, account, campaign, adset, "Ad Set", "ABO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio))
     if not recs:
-        recs.append(data_error_recommendation(account, f"Cannot identify actual budget level. Account regime: {account_regime}. {regime_reason}"))
+        # 账户里没有在投 campaign/adset：不是数据错误，只是当前没花钱，不需要调价
+        recs.append(idle_account_recommendation(account, account_regime, regime_reason, account_3d_window, account_today_window, regime_inputs, account_today))
     return recs
+
+
+def idle_account_recommendation(
+    account: Any,
+    account_regime: str,
+    regime_reason: str,
+    account_3d: rules.MetricWindow,
+    account_today: rules.MetricWindow,
+    regime_inputs: dict[str, Any],
+    today_record: Any = None,
+) -> BudgetRecommendation:
+    """账户当前没有在投广告（总预算 $0）时的占位建议：明确说明无动作，不当作取数异常"""
+    return BudgetRecommendation(
+        account_name=account.name,
+        account_id=account.account_id,
+        account_regime=account_regime,
+        account_3d_roas=fmt_optional(account_3d.effective_roas),
+        account_today_roas=fmt_optional(account_today.roas),
+        entity_level="Account",
+        campaign_name="",
+        campaign_id="",
+        adset_name=None,
+        adset_id=None,
+        budget_model="UNKNOWN",
+        rtg="No",
+        delivery_status="IDLE",
+        learning_status="N/A",
+        current_budget=None,
+        currency=getattr(today_record, "currency", "UNKNOWN") or "UNKNOWN",
+        last_3d_spend=fmt_decimal(account_3d.spend),
+        last_3d_purchase=fmt_decimal(account_3d.purchase),
+        last_3d_purchase_value=fmt_decimal(account_3d.purchase_value),
+        last_3d_roas=fmt_optional(account_3d.effective_roas),
+        today_spend=fmt_decimal(account_today.spend),
+        today_purchase=fmt_decimal(account_today.purchase),
+        today_purchase_value=fmt_decimal(account_today.purchase_value),
+        today_roas=fmt_optional(account_today.roas),
+        atc_rate="N/A",
+        checkout_rate="N/A",
+        funnel_anomaly="No",
+        data_confidence="HIGH",
+        proposed_action="NO_CHANGE",
+        proposed_new_budget=None,
+        adjustment_percentage="0",
+        reason=f"账户当前没有在投的 campaign/adset（总预算 $0），无调价动作。账户状态：{account_regime}（{regime_reason}）",
+        optimization_hint="如需恢复投放，先在上层建 campaign 并设置预算；影子扫描会在有在投广告后自动纳入。",
+        account_regime_reason=regime_reason,
+        account_3d_spend=fmt_record_decimal(account_3d.spend),
+        account_3d_purchase=fmt_record_decimal(account_3d.purchase),
+        account_3d_purchase_value=fmt_record_decimal(account_3d.purchase_value),
+        account_today_spend=fmt_record_decimal(account_today.spend),
+        account_today_purchase=fmt_record_decimal(account_today.purchase),
+        account_today_purchase_value=fmt_record_decimal(account_today.purchase_value),
+        matched_rule="ACCOUNT_IDLE",
+        api_result="SUCCESS",
+        today_raw_has_data="Yes" if getattr(today_record, "data_status", "") == "SUCCESS" else "No",
+        regime_calculation_inputs=regime_inputs,
+    )
 
 
 def analyze_entity(
@@ -414,7 +454,6 @@ def analyze_entity(
     regime_inputs: dict[str, Any],
     config: dict[str, Any],
     rtg_budget_ratio: float = 0,
-    account_timezone: str | None = None,
 ) -> BudgetRecommendation:
     entity = adset or campaign
     provider_level = "adset" if adset else "campaign"
@@ -448,7 +487,6 @@ def analyze_entity(
             config=config,
             rtg_budget_ratio=rtg_budget_ratio,
             change_history=_execution_history(),
-            account_timezone=account_timezone,
         )
     return BudgetRecommendation(
         account_name=account.name,
@@ -541,13 +579,24 @@ def account_regime_from_records(
         return "DATA_INSUFFICIENT", "Account 3D spend, purchase value, or ROAS is unavailable; account regime cannot be classified."
     if account_today.data_status == "ERROR":
         return "DATA_INSUFFICIENT", "Account today data_status is ERROR; account regime cannot use today."
-    # 「预算规则设置」里手动指定的模式优先；只有填 auto 才按账户表现自动判断
-    configured_mode = str(config.get("mode", "auto")).strip().lower()
-    configured_mode = MODE_ALIASES.get(configured_mode, configured_mode)
-    if configured_mode in {"aggressive", "normal", "conservative"}:
-        return configured_mode, f"表内「当前模式」手动设为{configured_mode}，按其执行（不走自动判断）"
-    mode = rules.determine_account_mode(account_3d_window.roas, config)
-    return mode, f"当前模式=auto，总ROAS {account_3d_window.roas:.2f}，按加权目标自动判断为{mode}模式"
+    mode = rules.determine_account_mode(
+        account_3d_window.roas,
+        config,
+        today_roas=account_today_window.roas,
+        today_spend=account_today_window.spend,
+    )
+    td_cfg = config.get("today_dominant") or {}
+    blend = Decimal(str(td_cfg.get("account_mode_blend", 0)))
+    min_spend = Decimal(str(td_cfg.get("account_mode_min_today_spend_usd", 50)))
+    if blend > 0 and account_today_window.roas and account_today_window.spend >= min_spend:
+        judge = account_3d_window.roas * (Decimal("1") - blend) + account_today_window.roas * blend
+        reason = (
+            f"3天ROAS {account_3d_window.roas:.2f}／今天 {account_today_window.roas:.2f}"
+            f"（当日权重{blend:.0%}，加权 {judge:.2f}），按加权目标判断为{mode}模式"
+        )
+    else:
+        reason = f"总ROAS {account_3d_window.roas:.2f}，按加权目标判断为{mode}模式"
+    return mode, reason
 
 
 def data_error_recommendation(account: Any, error: str) -> BudgetRecommendation:
