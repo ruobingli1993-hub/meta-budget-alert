@@ -225,9 +225,8 @@ def preview() -> dict[str, Any]:
         
         # 加权计算整体ROI目标：老客占比×老客目标 + 新客占比×新客目标
         rtg_ratio = rtg_total_budget / total_budget if total_budget > 0 else Decimal("0.25")
-        target_rtg = Decimal(str(config.get("target_roas_rtg", 2.5)))
-        target_non_rtg = Decimal(str(config.get("target_roas_non_rtg", 2.0)))
-        target_roas = rtg_ratio * target_rtg + (1 - rtg_ratio) * target_non_rtg
+        # 加权目标统一走 rules.weighted_target_roas，这里把实际老客预算占比传进去
+        target_roas = rules.weighted_target_roas(config, rtg_ratio)
         
         threshold = Decimal(str(config.get("auto_mode_threshold", 0.25)))
 
