@@ -3,34 +3,13 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
-# 冷却规则必须按"广告账户所在时区的今天"判断：Meta 的当日/3日窗口都是账户时区，
-# 用北京时间切日会把同一个美国自然日的多次调价拆到两天，单日次数/累计幅度上限就失效。
+# 冷却规则按北京时间判断"今天"：GitHub Actions 运行在 UTC，直接用 date.today() 会在北京 0-8 点差一天
 CST = timezone(timedelta(hours=8))
 
 
-def today_local(tz_name: str | None = None) -> date:
-    if tz_name:
-        try:
-            return datetime.now(ZoneInfo(tz_name)).date()
-        except Exception:
-            pass
+def today_local() -> date:
     return datetime.now(CST).date()
-
-
-def history_date(record: dict[str, Any], tz_name: str | None = None) -> date | None:
-    """把一条调价历史换算成账户时区的自然日"""
-    ts = record.get("_ts")
-    if ts and tz_name:
-        try:
-            return datetime.fromtimestamp(int(ts) / 1000, ZoneInfo(tz_name)).date()
-        except Exception:
-            pass
-    try:
-        return date.fromisoformat(str(record.get("date", "")))
-    except (ValueError, TypeError):
-        return None
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -51,7 +30,11 @@ INCREASE_ACTIONS = {
     "INCREASE_20": Decimal("0.20"),
     "INCREASE_15": Decimal("0.15"),
     "INCREASE_10": Decimal("0.10"),
+    # 当天下单为 0、但加购/结账率不差于历史时的试探档
+    "INCREASE_5": Decimal("0.05"),
 }
+# 日内回滚：回到当日第一次调价前的预算，走的不是百分比，预算由决策直接给出
+ROLLBACK_ACTION = "ROLLBACK"
 
 
 @dataclass(frozen=True)
@@ -69,6 +52,26 @@ class MetricWindow:
         if self.spend == 0 or self.purchase_value == 0:
             return None
         return self.purchase_value / self.spend
+
+    @property
+    def has_spend_no_conversion(self) -> bool:
+        """有花费、零成交：ROAS 是已知的最差结果（0），不是缺数据"""
+        return self.spend > 0 and self.purchase == 0 and self.purchase_value == 0
+
+    @property
+    def effective_roas(self) -> Decimal | None:
+        """参与判定用的 ROAS：有花费零成交按 0 计，真缺数据才返回 None"""
+        if self.roas is not None:
+            return self.roas
+        if self.has_spend_no_conversion:
+            return Decimal("0")
+        return None
+
+    @property
+    def roas_text(self) -> str:
+        """对外展示用：零成交显示 0.00，缺数据显示 N/A"""
+        roas = self.effective_roas
+        return f"{roas:.2f}" if roas is not None else "N/A"
 
     @property
     def atc_rate(self) -> Decimal | None:
@@ -99,110 +102,60 @@ def date_ranges(today: date | None = None) -> dict[str, dict[str, str]]:
     }
 
 
-def determine_account_mode(total_roas: Decimal | None, config: dict[str, Any]) -> str:
-    """判断总账户模式：aggressive / normal / conservative"""
+def determine_account_mode(
+    total_roas: Decimal | None,
+    config: dict[str, Any],
+    today_roas: Decimal | None = None,
+    today_spend: Decimal | None = None,
+) -> str:
+    """判断总账户模式：aggressive / normal / conservative
+
+    当天有成交且花费够量时，用「当天×blend + 3天×(1-blend)」的加权ROAS判模式，
+    让当天表现占主导；当日样本不足时退回纯3天。
+    """
     if total_roas is None:
         return "normal"
+    td_cfg = config.get("today_dominant") or {}
+    blend = Decimal(str(td_cfg.get("account_mode_blend", 0)))
+    min_spend = Decimal(str(td_cfg.get("account_mode_min_today_spend_usd", 50)))
+    judge_roas = total_roas
+    if (
+        blend > 0
+        and today_roas is not None
+        and today_roas > 0
+        and today_spend is not None
+        and today_spend >= min_spend
+    ):
+        judge_roas = total_roas * (Decimal("1") - blend) + today_roas * blend
     weighted_target = Decimal(str(config["weighted_target_roas"]))
     aggressive_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["aggressive_above_weighted_pct"]))
     conservative_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["conservative_below_weighted_pct"]))
-    if total_roas >= aggressive_threshold:
+    if judge_roas >= aggressive_threshold:
         return "aggressive"
-    if total_roas <= conservative_threshold:
+    if judge_roas <= conservative_threshold:
         return "conservative"
     return "normal"
 
 
-DEFAULT_REGIME_BANDS: list[tuple[str, float | None]] = [
-    ("Good", 1.2),
-    ("OK", 0.8),
-    ("Low", 0.6),
-    ("Critical", None),
-]
-
-
-def parse_regime_bands(text: str) -> list[tuple[str, float | None]] | None:
-    """解析「状态分档」单元格，格式：Good:>=1.2 | OK:>=0.8 | Low:>=0.6 | Critical:<0.6
-    约定：从高到低排列、只写下界，最后一段用 < 表示没有下界。
-    支持全角冒号/≥/＜。任何一段解析不出来就返回 None，由调用方保留默认值（宁可不改也不乱改）。
-    """
-    try:
-        normalized = (
-            str(text)
-            .replace("：", ":")
-            .replace("≥", ">=")
-            .replace("＞", ">")
-            .replace("＜", "<")
-            .replace("×", "")
-            .replace("｜", "|")
-            .replace("O K", "OK")
-        )
-        bands: list[tuple[str, float | None]] = []
-        for segment in normalized.split("|"):
-            segment = segment.strip()
-            if not segment:
-                continue
-            name, _, condition = segment.partition(":")
-            name = name.strip()
-            condition = condition.strip()
-            if not name or any(ch.isdigit() or ch in "><=." for ch in name):
-                return None
-            digits = "".join(ch for ch in condition if ch.isdigit() or ch == ".")
-            if condition.startswith("<"):
-                bands.append((name, None))
-                continue
-            if not digits:
-                return None
-            bands.append((name, float(digits)))
-        if len(bands) < 2:
-            return None
-        if bands[-1][1] is not None:
-            return None
-        values = [value for _, value in bands[:-1]]
-        if any(value is None for value in values):
-            return None
-        if any(values[i] <= values[i + 1] for i in range(len(values) - 1)):
-            return None
-        return bands
-    except Exception:
-        return None
-
-
-def regime_bands(config: dict[str, Any]) -> list[tuple[str, float | None]]:
-    raw = config.get("regime_bands")
-    if isinstance(raw, list) and raw:
-        try:
-            return [(str(name), (float(value) if value is not None else None)) for name, value in raw]
-        except (TypeError, ValueError):
-            pass
-    return DEFAULT_REGIME_BANDS
-
-
-def _band_span(lower: float | None, upper: float | None) -> str:
-    if lower is None and upper is not None:
-        return f"（<目标×{upper:g}）"
-    if lower is not None and upper is None:
-        return f"（≥目标×{lower:g}）"
-    if lower is not None and upper is not None:
-        return f"（目标×{lower:g}~{upper:g}）"
-    return ""
-
-
 def determine_entity_regime(roas_3d: Decimal | None, target_roas: Decimal, config: dict[str, Any]) -> tuple[str, str]:
-    """判断实体状态：Good / OK / Low / Critical，按 3 天 ROAS 相对目标的倍数分档（看表内「状态分档」）"""
+    """判断实体状态：BULL / HEALTHY / NEUTRAL / BEAR / SEVERE_BEAR，按目标比例算"""
     if roas_3d is None:
         return "DATA_INSUFFICIENT", "3天ROAS不可用"
-
-    bands = regime_bands(config)
-    ratio = roas_3d / target_roas if target_roas else Decimal("0")
-    for index, (name, lower) in enumerate(bands):
-        upper = bands[index - 1][1] if index > 0 else None
-        if lower is not None and ratio < Decimal(str(lower)):
-            continue
-        span = _band_span(lower, upper)
-        return name, f"3天ROAS {roas_3d:.2f}（目标{target_roas:.2f}的{ratio:.2f}倍）落在{name}档{span}"
-
-    return bands[-1][0], f"3天ROAS {roas_3d:.2f}（目标{target_roas:.2f}的{ratio:.2f}倍）"
+    
+    bull_threshold = target_roas * Decimal(str(config["regime_thresholds"]["bull_above_target_pct"]))
+    healthy_threshold = target_roas * Decimal(str(config["regime_thresholds"]["healthy_above_target_pct"]))
+    neutral_threshold = target_roas * Decimal(str(config["regime_thresholds"]["neutral_above_target_pct"]))
+    bear_threshold = target_roas * Decimal(str(config["regime_thresholds"]["bear_above_target_pct"]))
+    
+    if roas_3d >= bull_threshold:
+        return "BULL", f"3天ROAS {roas_3d:.2f} ≥ 目标{target_roas:.2f}×1.2"
+    if roas_3d >= healthy_threshold:
+        return "HEALTHY", f"3天ROAS {roas_3d:.2f} ≥ 目标{target_roas:.2f}"
+    if roas_3d >= neutral_threshold:
+        return "NEUTRAL", f"3天ROAS {roas_3d:.2f} ≥ 目标{target_roas:.2f}×0.8"
+    if roas_3d >= bear_threshold:
+        return "BEAR", f"3天ROAS {roas_3d:.2f} ≥ 目标{target_roas:.2f}×0.6"
+    return "SEVERE_BEAR", f"3天ROAS {roas_3d:.2f} < 目标{target_roas:.2f}×0.6"
 
 
 def determine_scene(today_roas: Decimal | None, roas_3d: Decimal | None, target_roas: Decimal) -> tuple[str, str]:
@@ -255,16 +208,17 @@ def determine_account_regime(last_3d: MetricWindow, today: MetricWindow, funnel_
     if not has_last_3d_sample(last_3d, config):
         return "DATA_INSUFFICIENT", "Last 3 complete days sample is insufficient."
 
-    last_3d_roas = last_3d.roas
+    last_3d_roas = last_3d.effective_roas
     today_roas = today.roas
     if last_3d_roas is None:
-        return "DATA_INSUFFICIENT", "Last 3 complete days ROAS is unavailable; account regime cannot be classified."
+        return "DATA_INSUFFICIENT", "近3天无花费，ROAS无法计算，账户状态待观察。"
 
     if not has_today_sample(today, config):
         return "NEUTRAL", "Today sample is insufficient; account direction needs observation."
 
+    # 当天还没成交（含早间扫描、当天0成交）：用3天ROAS替代定性，不当成数据异常
     if today_roas is None:
-        return "DATA_ERROR", "Today purchase value or ROAS is unavailable."
+        today_roas = last_3d_roas
 
     if last_3d_roas >= Decimal("4.0") and today_roas >= Decimal("3.0") and last_3d.purchase >= Decimal("3") and not funnel_anomaly:
         return "BULL", "Account 3D and today ROAS are both clearly above target."
@@ -273,6 +227,8 @@ def determine_account_regime(last_3d: MetricWindow, today: MetricWindow, funnel_
     if last_3d_roas >= Decimal("2.5"):
         return "NEUTRAL", "Last 3 complete days ROAS is neutral."
     if last_3d_roas < Decimal("2.0") and today_roas < Decimal("2.0"):
+        if last_3d.has_spend_no_conversion:
+            return "SEVERE_BEAR", f"近3天花费${last_3d.spend:.0f}、成交0单（ROAS 0），属于最差表现。"
         return "SEVERE_BEAR", "Last 3 complete days and today ROAS are both below 2.0."
     return "BEAR", "Last 3 complete days ROAS is below 2.5."
 
@@ -309,7 +265,7 @@ def adjust_action_by_mode(action: str, mode: str) -> str:
     if mode == "normal" or action not in INCREASE_ACTIONS and action not in DECREASE_ACTIONS:
         return action
     
-    increase_order = ["INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"]
+    increase_order = ["INCREASE_5", "INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"]
     decrease_order = ["DECREASE_10", "DECREASE_15", "DECREASE_20", "DECREASE_25"]
     
     if action in increase_order:
@@ -341,27 +297,6 @@ def proposed_budget(current_budget: Decimal | None, action: str, config: dict[st
     return new_budget.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-_MODE_STEP_INCREASE = ["INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"]
-_MODE_STEP_DECREASE = ["DECREASE_10", "DECREASE_15", "DECREASE_20", "DECREASE_25"]
-
-
-def apply_mode_step(action: str, account_mode: str) -> str:
-    """模式只做一档(5%)的方向修正：放量=加得更多/减得更少，保守=加得更少/减得更多。"""
-    if action in _MODE_STEP_INCREASE:
-        i = _MODE_STEP_INCREASE.index(action)
-        if account_mode == "aggressive":
-            return _MODE_STEP_INCREASE[min(i + 1, len(_MODE_STEP_INCREASE) - 1)]
-        if account_mode == "conservative":
-            return _MODE_STEP_INCREASE[max(i - 1, 0)]
-    elif action in _MODE_STEP_DECREASE:
-        i = _MODE_STEP_DECREASE.index(action)
-        if account_mode == "aggressive":
-            return _MODE_STEP_DECREASE[max(i - 1, 0)]
-        if account_mode == "conservative":
-            return _MODE_STEP_DECREASE[min(i + 1, len(_MODE_STEP_DECREASE) - 1)]
-    return action
-
-
 def learning_limited_action(action: str, current_budget: Decimal | None = None) -> str:
     # 预算超过$200就不限制学习期了
     if current_budget is not None and current_budget >= Decimal("200"):
@@ -388,37 +323,112 @@ def load_change_history(config: dict[str, Any]) -> list[dict[str, Any]]:
     return records
 
 
-def get_entity_today_changes(
-    entity_id: str,
-    history: list[dict[str, Any]],
-    tz_name: str | None = None,
-    today: date | None = None,
-) -> list[dict[str, Any]]:
-    """获取某个实体"账户时区今天"的调整记录"""
-    day = today or today_local(tz_name)
-    return [
-        r for r in history
-        if r.get("entity_id") == entity_id and history_date(r, tz_name) == day
-    ]
+def get_entity_today_changes(entity_id: str, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """获取某个实体今天的调整记录"""
+    today_str = today_local().isoformat()
+    return [r for r in history if r.get("entity_id") == entity_id and r.get("date") == today_str]
 
 
-def get_entity_recent_changes(
-    entity_id: str,
-    history: list[dict[str, Any]],
-    days: int = 7,
-    tz_name: str | None = None,
-    today: date | None = None,
-) -> list[dict[str, Any]]:
-    """获取某个实体最近几天（账户时区）的调整记录"""
-    cutoff = (today or today_local(tz_name)) - timedelta(days=days)
+def get_entity_recent_changes(entity_id: str, history: list[dict[str, Any]], days: int = 7) -> list[dict[str, Any]]:
+    """获取某个实体最近几天的调整记录"""
+    cutoff = today_local() - timedelta(days=days)
     result = []
     for r in history:
         if r.get("entity_id") != entity_id:
             continue
-        r_date = history_date(r, tz_name)
-        if r_date and r_date >= cutoff:
-            result.append(r)
+        try:
+            r_date = date.fromisoformat(r.get("date", ""))
+            if r_date >= cutoff:
+                result.append(r)
+        except (ValueError, TypeError):
+            continue
     return result
+
+
+def today_adjustments(entity_id: str, history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """当日已执行过的调价记录，按时间升序"""
+    if not history:
+        return []
+    rows = get_entity_today_changes(entity_id, history)
+    return sorted(rows, key=lambda r: str(r.get("created_at") or ""))
+
+
+def rollback_baseline(entity_id: str, history: list[dict[str, Any]] | None) -> Decimal | None:
+    """当日第一次加预算之前的原始预算；没有加过预算则返回 None"""
+    for row in today_adjustments(entity_id, history):
+        try:
+            pct = Decimal(str(row.get("adjustment_pct") or 0))
+        except Exception:
+            continue
+        old_budget = row.get("old_budget")
+        if pct > 0 and old_budget not in (None, "", "None"):
+            try:
+                return Decimal(str(old_budget))
+            except Exception:
+                return None
+    return None
+
+
+def atc_multiple(today: "MetricWindow", avg_7d: "MetricWindow" | None) -> Decimal | None:
+    """当天加购率相对7天基线的倍数；无法比较时返回 None"""
+    if avg_7d is None:
+        return None
+    today_atc = today.atc_rate
+    base_atc = avg_7d.atc_rate
+    if today_atc is None or base_atc is None or base_atc <= 0:
+        return None
+    return today_atc / base_atc
+
+
+def funnel_probe_action(
+    today: "MetricWindow",
+    avg_7d: "MetricWindow" | None,
+    target_roas: Decimal,
+    config: dict[str, Any],
+) -> tuple[str | None, str]:
+    """当天有花费但 0 成交时的首轮试探：只看加购率绝对值 vs 7天基线。
+
+    返回 (动作 or None, 说明)。门槛不满足时返回 (None, 原因)。
+    """
+    probe_cfg = (config.get("today_dominant") or {}).get("funnel_probe") or {}
+    min_spend = Decimal(str(probe_cfg.get("min_today_spend_usd", 30)))
+    min_ratio = Decimal(str(probe_cfg.get("min_today_spend_ratio_vs_7d_daily", 0.3)))
+    atc_good = Decimal(str(probe_cfg.get("atc_good_multiple", 1.2)))
+    atc_flat = Decimal(str(probe_cfg.get("atc_flat_multiple", 1.0)))
+    checkout_weak = Decimal(str(probe_cfg.get("checkout_weak_multiple", 0.8)))
+
+    if today.spend <= 0:
+        return None, "当天还没有花费，漏斗样本不足"
+    if today.spend < min_spend:
+        return None, f"当天花费${today.spend:.0f}<${min_spend:.0f}，漏斗样本不足"
+
+    if avg_7d is not None and avg_7d.spend > 0:
+        daily_avg = avg_7d.spend / Decimal("7")
+        if daily_avg > 0 and today.spend < daily_avg * min_ratio:
+            return None, f"当天花费${today.spend:.0f}仅为7天日均${daily_avg:.0f}的{(today.spend/daily_avg)*100:.0f}%，样本不足"
+
+    today_atc = today.atc_rate
+    base_atc = avg_7d.atc_rate if avg_7d is not None else None
+    if today_atc is None or base_atc is None or base_atc <= 0:
+        return None, "加购率无可比基线（点击或加购为 0）"
+
+    multiple = today_atc / base_atc
+    today_checkout = today.checkout_rate
+    base_checkout = avg_7d.checkout_rate if avg_7d is not None else None
+    checkout_multiple = (
+        today_checkout / base_checkout
+        if today_checkout is not None and base_checkout not in (None, Decimal("0"))
+        else None
+    )
+
+    basis = f"当天加购率{today_atc*100:.1f}%（7天{base_atc*100:.1f}%，{multiple:.2f}倍）"
+    if multiple >= atc_good:
+        if checkout_multiple is not None and checkout_multiple < checkout_weak:
+            return "INCREASE_5", f"{basis}，但结账率仅7天的{checkout_multiple:.2f}倍，漏斗中间断了，只给+5%试探"
+        return "INCREASE_10", f"{basis}，明显好于历史，当天0成交给+10%试探"
+    if multiple >= atc_flat:
+        return "INCREASE_5", f"{basis}，不低于历史，当天0成交给+5%试探"
+    return None, f"{basis}，加购率没有超过历史，不加预算"
 
 
 def check_cooldown_limits(
@@ -427,8 +437,6 @@ def check_cooldown_limits(
     current_budget: Decimal | None,
     config: dict[str, Any],
     history: list[dict[str, Any]] | None = None,
-    tz_name: str | None = None,
-    today: date | None = None,
 ) -> tuple[str, str]:
     """检查冷却时间限制，返回(最终动作, 原因)"""
     if action in NO_WRITE_ACTIONS:
@@ -440,8 +448,7 @@ def check_cooldown_limits(
     
     # 1. 单日最多调2次
     max_per_day = cooldown_config.get("max_adjustments_per_day", 2)
-    day = today or today_local(tz_name)
-    today_changes = get_entity_today_changes(entity_id, history, tz_name=tz_name, today=day)
+    today_changes = get_entity_today_changes(entity_id, history)
     if len(today_changes) >= max_per_day:
         return "COOLDOWN", f"今天已经调过{len(today_changes)}次了，达到上限{max_per_day}次"
     
@@ -456,16 +463,13 @@ def check_cooldown_limits(
     # 3. 连续同方向调整3天后冷却2天
     max_same_direction = cooldown_config.get("max_same_direction_days", 3)
     cooldown_days = cooldown_config.get("cooldown_days_after_streak", 2)
-    recent_changes = get_entity_recent_changes(
-        entity_id, history, days=max_same_direction + cooldown_days, tz_name=tz_name, today=day
-    )
+    recent_changes = get_entity_recent_changes(entity_id, history, days=max_same_direction + cooldown_days)
     
     # 按天分组，计算每天的净调整幅度
     from collections import defaultdict
     daily_net = defaultdict(Decimal)
     for r in recent_changes:
-        d = history_date(r, tz_name)
-        r_date = d.isoformat() if d else ""
+        r_date = r.get("date", "")
         try:
             pct = Decimal(str(r.get("adjustment_pct", 0)))
             daily_net[r_date] += pct
@@ -494,7 +498,7 @@ def check_cooldown_limits(
         # 看最后一次调整是哪天
         if sorted_dates:
             last_change_date = date.fromisoformat(sorted_dates[-1])
-            days_since_last = (day - last_change_date).days
+            days_since_last = (today_local() - last_change_date).days
             if days_since_last < cooldown_days:
                 cooldown_remaining = cooldown_days - days_since_last
                 in_cooldown = True
@@ -567,7 +571,6 @@ def evaluate_entity(
     config: dict[str, Any],
     rtg_budget_ratio: float = 0,
     change_history: list[dict[str, Any]] | None = None,
-    account_timezone: str | None = None,
 ) -> dict[str, Any]:
     reason_parts = []
     
@@ -583,8 +586,25 @@ def evaluate_entity(
             "optimization_hint": "",
         }
     
-    # 数据不够检查
+    # 数据不够检查：样本薄时仅"当天+3天双达标"保守 +10% 放量；不达标仍不动、不减预算。
     if not has_last_3d_sample(last_3d, config):
+        target_roas = Decimal(str(config["target_roas_rtg"])) if rtg else Decimal(str(config["target_roas_non_rtg"]))
+        eff_today = today.roas if today.roas is not None else last_3d.roas
+        thin_pass = (
+            last_3d.roas is not None and eff_today is not None
+            and eff_today >= target_roas and last_3d.roas >= target_roas
+        )
+        if thin_pass and current_budget is not None:
+            thin_budget = current_budget * (Decimal("1") + Decimal("0.10"))
+            reason = build_decision_reason(today, last_3d, avg_7d, target_roas, "sample_thin_increase", "HEALTHY", account_mode, "INCREASE_10", "INCREASE_10", [], "样本不足但当天+3天达标，保守放量 +10%")
+            return {
+                "proposed_action": "INCREASE_10",
+                "proposed_new_budget": thin_budget,
+                "adjustment_percentage": 10.0,
+                "reason": reason,
+                "funnel_anomaly": False,
+                "optimization_hint": "",
+            }
         reason = build_decision_reason(today, last_3d, avg_7d, Decimal("0"), "data_insufficient", "DATA_INSUFFICIENT", account_mode, "NO_CHANGE", "DATA_INSUFFICIENT", [], "3天花费不足$240，样本不够")
         return {
             "proposed_action": "DATA_INSUFFICIENT",
@@ -595,8 +615,10 @@ def evaluate_entity(
             "optimization_hint": "",
         }
     
-    if last_3d.roas is None:
-        reason = build_decision_reason(today, last_3d, avg_7d, Decimal("0"), "data_error", "DATA_ERROR", account_mode, "NO_CHANGE", "DATA_ERROR", [], "3天ROAS不可用，无法判断实体状态")
+    # 有花费零成交：ROAS 已知为 0，按最差表现继续判定，不能当缺数据跳过
+    last_3d_roas = last_3d.effective_roas
+    if last_3d_roas is None:
+        reason = build_decision_reason(today, last_3d, avg_7d, Decimal("0"), "data_error", "DATA_ERROR", account_mode, "NO_CHANGE", "DATA_ERROR", [], "近3天无花费，ROAS无法计算")
         return {
             "proposed_action": "DATA_ERROR",
             "proposed_new_budget": current_budget,
@@ -605,12 +627,14 @@ def evaluate_entity(
             "funnel_anomaly": False,
             "optimization_hint": "",
         }
+    if last_3d.has_spend_no_conversion:
+        reason_parts.append(f"近3天花费${last_3d.spend:.0f}但0成交，按ROAS 0处理")
     
     # 确定目标ROAS（新客2.0，老客2.5）
     target_roas = Decimal(str(config["target_roas_rtg"])) if rtg else Decimal(str(config["target_roas_non_rtg"]))
     
     # 判断实体状态
-    entity_regime, regime_reason = determine_entity_regime(last_3d.roas, target_roas, config)
+    entity_regime, regime_reason = determine_entity_regime(last_3d_roas, target_roas, config)
     if entity_regime in {"DATA_INSUFFICIENT", "DATA_ERROR"}:
         reason = build_decision_reason(today, last_3d, avg_7d, target_roas, "regime_error", entity_regime, account_mode, "NO_CHANGE", "NO_CHANGE", [regime_reason])
         return {
@@ -622,55 +646,122 @@ def evaluate_entity(
             "optimization_hint": "",
         }
     
-    # 当天还没有成交数据（早间扫描常见）：3日数据只用来判断是否需要下调，不用来支撑加预算
+    # ===== 当日主导：当天表现优先，3天只作趋势背景 =====
     today_missing = today.roas is None
-    today_no_purchase = today.purchase is None or today.purchase <= 0
-    effective_today_roas = today.roas if today.roas is not None else last_3d.roas
-    
-    # 判断场景
-    scene, scene_reason = determine_scene(effective_today_roas, last_3d.roas, target_roas)
-    if today_no_purchase:
-        reason_parts.append(f"当天无成交（购买0单），3日ROAS {last_3d.roas:.2f} 仅用于判断是否下调，不作为加预算依据")
-    elif today_missing:
-        reason_parts.append(f"当天暂无ROAS数据，按3日ROAS {last_3d.roas:.2f} 参考判定")
-    
+    effective_today_roas = today.roas if today.roas is not None else last_3d_roas
+
+    today_rows = today_adjustments(entity_id, change_history)
+    is_first_today = len(today_rows) == 0
+    baseline = rollback_baseline(entity_id, change_history)
+
+    # 判断场景（动作表已改成当天优先）
+    scene, scene_reason = determine_scene(effective_today_roas, last_3d_roas, target_roas)
+    if today_missing and not today.has_spend_no_conversion:
+        reason_parts.append(f"当天还没有成交数据，按3日ROAS {last_3d_roas:.2f} 作趋势参考")
+
+    td_cfg = config.get("today_dominant") or {}
+    probe_cfg = td_cfg.get("funnel_probe") or {}
+
+    # ---- 当天有花费但 0 成交：漏斗率说了算，当日首轮给 5%~10% 试探 ----
+    probe_action, probe_note = (None, "")
+    if today.has_spend_no_conversion:
+        probe_action, probe_note = funnel_probe_action(today, avg_7d, target_roas, config)
+        severe_3d = last_3d_roas < target_roas * Decimal(str(probe_cfg.get("severe_3d_multiple", 0.6)))
+        if is_first_today and probe_action and not severe_3d:
+            probe_budget = (
+                current_budget * (Decimal("1") + pct_from_action(probe_action))
+                if current_budget is not None else None
+            )
+            reason = build_decision_reason(
+                today, last_3d, avg_7d, target_roas, "today_zero_conversion_probe",
+                entity_regime, account_mode, probe_action, probe_action,
+                [f"当天花费${today.spend:.0f}、成交0单，当日首轮按漏斗率给 {probe_action}", probe_note],
+            )
+            return {
+                "proposed_action": probe_action,
+                "proposed_new_budget": probe_budget,
+                "adjustment_percentage": float(pct_from_action(probe_action) * 100),
+                "reason": reason,
+                "funnel_anomaly": False,
+                "optimization_hint": "",
+            }
+        if is_first_today and probe_action and severe_3d:
+            reason_parts.append(f"{probe_note}；但近3天ROAS低于目标{probe_cfg.get('severe_3d_multiple', 0.6):.1f}倍，当日首轮也不放量")
+
+    # ---- 日内第二次：当天转差就把第一次加的收回来 ----
+    rollback_cfg = td_cfg.get("rollback") or {}
+    turned_bad = False
+    turned_bad_reason = ""
+    if today.has_spend_no_conversion:
+        multiple = atc_multiple(today, avg_7d)
+        weak_multiple = Decimal(str(rollback_cfg.get("atc_weak_multiple", 0.8)))
+        if multiple is None or multiple < weak_multiple:
+            turned_bad = True
+            turned_bad_reason = f"当天仍0成交，加购率只有7天的{multiple:.2f}倍" if multiple is not None else "当天仍0成交且加购率无可比基线"
+    elif today.effective_roas is not None:
+        bad_multiple = Decimal(str(rollback_cfg.get("bad_today_roas_multiple", 0.8)))
+        if today.effective_roas < target_roas * bad_multiple:
+            turned_bad = True
+            turned_bad_reason = f"当天ROI {today.effective_roas:.2f}，低于目标的{bad_multiple:.1f}倍"
+
+    if (
+        not is_first_today
+        and turned_bad
+        and baseline is not None
+        and current_budget is not None
+        and current_budget > baseline * Decimal("1.001")
+    ):
+        back_pct = (baseline - current_budget) / current_budget
+        hold = (
+            f"{turned_bad_reason}，当日已调过一次，回撤到当日首次调价前的 ${baseline:.2f}"
+            f"（{(back_pct*100):+.1f}%）"
+        )
+        reason = build_decision_reason(
+            today, last_3d, avg_7d, target_roas, "intraday_rollback",
+            entity_regime, account_mode, ROLLBACK_ACTION, ROLLBACK_ACTION,
+            [f"当日第{len(today_rows)}次调价，日内反向修正"], hold,
+        )
+        return {
+            "proposed_action": ROLLBACK_ACTION,
+            "proposed_new_budget": baseline.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+            "adjustment_percentage": float(back_pct * 100),
+            "reason": reason,
+            "funnel_anomaly": False,
+            "optimization_hint": "",
+        }
+
     # 查动作表
     base_action = "NO_CHANGE"
     
     scene_actions = config["scene_actions"].get(scene, {})
-    scene_base_action = "NO_CHANGE"
     if scene == "scene_1_today_pass_3d_pass":
-        # 场景1：当天达标且3天达标，实体状态定基础档，模式再加减一档
+        # 场景1：当天达标且3天达标，按实体状态和账户模式查
         regime_actions = scene_actions.get(entity_regime, {})
         if isinstance(regime_actions, dict):
-            scene_base_action = regime_actions.get("normal") or regime_actions.get(account_mode, "NO_CHANGE")
+            base_action = regime_actions.get(account_mode, "NO_CHANGE")
         else:
-            scene_base_action = regime_actions or "NO_CHANGE"
+            base_action = regime_actions
     elif scene in {"scene_4_today_neutral_3d_pass", "scene_5_today_below_3d_pass"}:
-        # 场景4/5 是"只有某个模式才动手"的开关，不叠模式步进
-        base_action = scene_actions.get(account_mode, "NO_CHANGE")
-        scene_base_action = base_action
+        # 场景4/5：当天与3天背离，按账户模式查，未配置模式档时回落到 default（当天优先）
+        base_action = scene_actions.get(account_mode) or scene_actions.get("default", "NO_CHANGE")
     elif scene == "scene_8_today_below_3d_below":
-        # 场景8：当天和3天都较差，实体状态（Low/Critical）定基础档，模式再加减一档
-        scene_base_action = scene_actions.get(entity_regime, "NO_CHANGE")
+        # 场景8：当天和3天都较差，按实体状态查
+        base_action = scene_actions.get(entity_regime) or scene_actions.get("default", "NO_CHANGE")
     else:
-        # 其他场景用default做基础档
-        scene_base_action = scene_actions.get("default", "NO_CHANGE")
-    
-    if scene in {"scene_4_today_neutral_3d_pass", "scene_5_today_below_3d_pass"}:
-        base_action = scene_base_action
-    else:
-        base_action = apply_mode_step(scene_base_action, account_mode)
+        # 其他场景直接用default
+        base_action = scene_actions.get("default", "NO_CHANGE")
+
+    # 当天一分钱没花：没有当日证据，本轮不写预算（当天为主，不拿3天替当天动手）
+    if td_cfg.get("skip_when_no_today_spend", True) and today.spend <= 0 and base_action not in NO_WRITE_ACTIONS:
+        reason_parts.append("当天还没有花费，缺少当日证据，本轮不动")
+        base_action = "NO_CHANGE"
+
+    # 当天花了钱但一单没成，除漏斗率首轮试探外不再放量（避免"没转化还加油"）
+    if today.has_spend_no_conversion and base_action in INCREASE_ACTIONS:
+        reason_parts.append(f"当天0成交，本轮不再放量（{probe_note or '漏斗率未达门槛'}）")
+        base_action = "NO_CHANGE"
     
     action = base_action
-    if base_action != scene_base_action:
-        step_txt = "加大一档" if account_mode == "aggressive" else "减小一档"
-        reason_parts.append(f"{MODE_LABEL.get(account_mode, account_mode)}在场景基础档{scene_base_action}上{step_txt}到{base_action}")
-    
-    # 硬护栏：当天无成交不加预算（3日数据不能替代当天的放量依据）
-    if today_no_purchase and action in INCREASE_ACTIONS:
-        action = "NO_CHANGE"
-        reason_parts.append("当天无成交（购买0单），本档加预算被拦下，等当天出单再考虑放量")
     
     # 学习期限制（预算≥$200 不限制，走正常规则）
     if learning_status.lower() in {"learning", "learning limited", "learning_limited"}:
@@ -696,25 +787,9 @@ def evaluate_entity(
             current_budget=current_budget,
             config=config,
             history=change_history,
-            tz_name=account_timezone,
         )
         if cooldown_reason:
             reason_parts.append(cooldown_reason)
-    
-    # 最低日预算地板：下调不得低于地板；能降就降到底板为止，已经在地板上就保持不动
-    floor = Decimal(str(config.get("budget_floor_usd", 0) or 0))
-    floor_target: Decimal | None = None
-    if action in DECREASE_ACTIONS and current_budget is not None and floor > 0:
-        target_budget = current_budget * (1 + pct_from_action(action))
-        if current_budget <= floor:
-            action = "NO_CHANGE"
-            reason_parts.append(f"当前预算${current_budget:.2f}已在地板${floor:.0f}及以下，不再下调")
-        elif target_budget < floor:
-            floor_target = floor
-            actual_pct = (floor / current_budget - 1) * 100
-            reason_parts.append(
-                f"本档下调后${target_budget:.2f}低于最低日预算地板${floor:.0f}，只降到地板${floor:.0f}（实际{actual_pct:.1f}%）"
-            )
     
     # 最终不变/被收缩时，补一句具体原因（NO_CHANGE 也要说清为什么不动）
     hold_reason = ""
@@ -734,18 +809,13 @@ def evaluate_entity(
     reason = build_decision_reason(today, last_3d, avg_7d, target_roas, scene, entity_regime, account_mode, base_action, action, reason_parts, hold_reason)
     
     final_pct = pct_from_action(action)
-    if floor_target is not None and current_budget:
-        final_pct = floor_target / current_budget - 1
     
     # 构建返回字典
     proposed_new_budget = None
     adjustment_percentage = 0
     if current_budget and action not in NO_WRITE_ACTIONS:
-        if floor_target is not None:
-            proposed_new_budget = floor_target.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        else:
-            proposed_new_budget = current_budget * (1 + final_pct)
-        adjustment_percentage = round(float(final_pct * 100), 2)
+        proposed_new_budget = current_budget * (1 + final_pct)
+        adjustment_percentage = float(final_pct * 100)
     
     return {
         "proposed_action": action,
@@ -765,15 +835,16 @@ SCENE_RULES: dict[str, tuple[str, str]] = {
     "scene_5_today_below_3d_pass": ("当天不达标 + 3天达标", "仅保守模式 -10%，其他模式不动"),
     "scene_6_today_neutral_3d_neutral": ("当天一般 + 3天一般", "保持不动"),
     "scene_7_today_below_3d_neutral": ("当天不达标 + 3天一般", "减预算 -10%"),
-    "scene_8_today_below_3d_below": ("当天不达标 + 3天不达标", "Low -15%；Critical -25%"),
+    "scene_8_today_below_3d_below": ("当天不达标 + 3天不达标", "BEAR -15%；SEVERE_BEAR -25%"),
     "scene_9_today_neutral_3d_below": ("当天一般 + 3天不达标", "保持不动（3天趋势差，不冒险）"),
 }
 
 REGIME_LABEL = {
-    "Good": "Good（3日ROAS≥目标×1.2）",
-    "OK": "OK（目标×0.8~1.2）",
-    "Low": "Low（目标×0.6~0.8）",
-    "Critical": "Critical（<目标×0.6）",
+    "BULL": "BULL（3日ROAS≥目标×1.2）",
+    "HEALTHY": "HEALTHY（目标×1.0~1.2）",
+    "NEUTRAL": "NEUTRAL（目标×0.8~1.0）",
+    "BEAR": "BEAR（目标×0.6~0.8）",
+    "SEVERE_BEAR": "SEVERE_BEAR（<目标×0.6）",
 }
 
 MODE_LABEL = {
@@ -809,14 +880,6 @@ def explain_hold(
     reason_parts: list[str],
 ) -> str:
     """最终不调整（或收缩）时说明原因：NO_CHANGE 也要给理由"""
-    # 当天无成交拦加预算：这条最具体，优先说明
-    for p in reason_parts:
-        if "本档加预算被拦下" in p:
-            return p
-    # 地板保护：说明为什么不再下调
-    for p in reason_parts:
-        if "地板" in p:
-            return p
     # 冷却/学习期/老客占比等硬限制优先引用具体记录
     if final_action == "COOLDOWN":
         for p in reason_parts:
@@ -827,14 +890,14 @@ def explain_hold(
         if "学习期" in p or "老客预算占比" in p:
             return p
     
-    roas_3d = last_3d.roas
+    roas_3d = last_3d.effective_roas
     ratio = (roas_3d / target_roas) if (roas_3d is not None and target_roas) else None
     ratio_str = f"{ratio:.2f}" if ratio is not None else "N/A"
-    roas_str = f"{roas_3d:.2f}" if roas_3d is not None else "N/A"
+    roas_str = last_3d.roas_text
     mode_cn = MODE_LABEL.get(account_mode, account_mode)
     
     if scene == "scene_1_today_pass_3d_pass":
-        return f"3日ROAS {roas_str}（目标×{ratio_str}）未达 OK 下限（目标×0.8），场景1只对 Good/OK 加预算，此档不动"
+        return f"3日ROAS {roas_str}（目标×{ratio_str}）未达 HEALTHY 下限（目标×1.0），场景1只对 BULL/HEALTHY 加预算，此档不动"
     if scene == "scene_3_today_pass_3d_below":
         return f"当天达标但3日ROAS {roas_str}（目标×{ratio_str}）低于目标×0.8，3天趋势差，场景3规则为保持不动"
     if scene == "scene_4_today_neutral_3d_pass":
@@ -844,7 +907,7 @@ def explain_hold(
     if scene == "scene_6_today_neutral_3d_neutral":
         return "当天和3天ROAS都在目标×0.8~1.0之间，场景6规则为保持不动"
     if scene == "scene_8_today_below_3d_below":
-        return f"当天和3天都不达标，但实体状态为{entity_regime}（不在Low/Critical档），场景8不下调"
+        return f"当天和3天都不达标，但实体状态为{entity_regime}（不在BEAR/SEVERE_BEAR档），场景8不下调"
     if scene == "scene_9_today_neutral_3d_below":
         return f"当天一般但3日ROAS {roas_str}（目标×{ratio_str}）低于目标×0.8，3天趋势差，规则表该组合按保守原则保持不动"
     return f"按规则{scene_label(scene) or scene}判定不做调整"
@@ -867,7 +930,7 @@ def build_decision_reason(
     parts = []
     
     # 1. 当日数据（含ATC/Checkout对比7天）
-    today_roas_str = f"{today.roas:.2f}" if today.roas is not None else "N/A"
+    today_roas_str = today.roas_text
     today_line = f"【当日】花费${today.spend:.0f}，ROI {today_roas_str}，购买{today.purchase:.0f}单"
     if avg_7d is not None:
         today_atc = today.atc_rate
@@ -881,15 +944,16 @@ def build_decision_reason(
     parts.append(today_line)
     
     # 2. 3天数据（带目标倍数）
-    if last_3d.roas is not None and target_roas:
-        ratio = last_3d.roas / target_roas
-        parts.append(f"【3日】花费${last_3d.spend:.0f}，ROI {last_3d.roas:.2f}，购买{last_3d.purchase:.0f}单（目标{target_roas:.2f}，为目标的{ratio:.2f}倍）")
+    last_3d_roas_text = last_3d.effective_roas
+    if last_3d_roas_text is not None and target_roas:
+        ratio = last_3d_roas_text / target_roas
+        parts.append(f"【3日】花费${last_3d.spend:.0f}，ROI {last_3d.roas_text}，购买{last_3d.purchase:.0f}单（目标{target_roas:.2f}，为目标的{ratio:.2f}倍）")
     else:
-        parts.append(f"【3日】花费${last_3d.spend:.0f}，ROI N/A，购买{last_3d.purchase:.0f}单")
+        parts.append(f"【3日】花费${last_3d.spend:.0f}，ROI {last_3d.roas_text}，购买{last_3d.purchase:.0f}单")
     
     # 3. 7天数据
     if avg_7d is not None:
-        avg_7d_roas_str = f"{avg_7d.roas:.2f}" if avg_7d.roas is not None else "N/A"
+        avg_7d_roas_str = avg_7d.roas_text
         parts.append(f"【7日】花费${avg_7d.spend:.0f}，ROI {avg_7d_roas_str}，购买{avg_7d.purchase:.0f}单")
     
     # 4. 命中规则（核心）：场景 + 实体状态 + 账户模式 → 查表结果
@@ -908,6 +972,8 @@ def build_decision_reason(
             "data_insufficient": "数据不足规则（3天花费<$240）",
             "data_error": "数据异常规则（3天ROAS不可用）",
             "regime_error": "实体状态异常",
+            "today_zero_conversion_probe": "当天0成交、加购率不低于历史的漏斗准入规则（当日首轮试探放量5%~10%）",
+            "intraday_rollback": "当日转差的日内回滚规则（收回当日第一次加的预算）",
         }.get(scene, scene)
         parts.append(f"【命中规则】{scene_name}")
     
@@ -923,6 +989,8 @@ def build_decision_reason(
             action_str = f"{final_action}（+0%，不调整，数据保护）：{hold_reason or ('；'.join(reason_parts) if reason_parts else '')}"
         else:
             action_str = f"{final_action}（不调整）"
+    elif final_action == ROLLBACK_ACTION:
+        action_str = f"ROLLBACK：{hold_reason or '收回当日第一次加的预算，回到调价前水平'}"
     elif base_action != final_action:
         action_str = f"基础 {base_action}（{base_pct*100:+.0f}%）→ 最终 {final_action}（{final_pct*100:+.0f}%）：{hold_reason or '受限制条件约束收缩'}"
     else:
