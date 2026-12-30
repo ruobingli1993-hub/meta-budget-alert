@@ -160,9 +160,19 @@ def _decimal_or_none(value: Any) -> Decimal | None:
 
 
 def load_target_roas() -> Decimal:
-    """加权目标ROAS（config.weighted_target_roas），读不到时用 2.15 兜底"""
+    """加权目标ROAS：老客目标×基准占比 + 新客目标×(1-基准占比)。
+
+    三个输入都来自 config（运行时由 analyzer 用「预算规则设置」表覆盖），
+    所以不再写死 2.15；缺字段时才退回 config.weighted_target_roas。
+    """
     try:
         config = json.loads(Path("skills/budget_manager/config.json").read_text(encoding="utf-8"))
+        rtg = config.get("target_roas_rtg")
+        non_rtg = config.get("target_roas_non_rtg")
+        share = config.get("max_rtg_budget_ratio")
+        if rtg is not None and non_rtg is not None and share is not None:
+            share = Decimal(str(share))
+            return Decimal(str(rtg)) * share + Decimal(str(non_rtg)) * (Decimal("1") - share)
         return Decimal(str(config.get("weighted_target_roas") or "2.15"))
     except Exception:
         return Decimal("2.15")

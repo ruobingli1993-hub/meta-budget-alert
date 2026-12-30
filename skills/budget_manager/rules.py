@@ -102,6 +102,22 @@ def date_ranges(today: date | None = None) -> dict[str, dict[str, str]]:
     }
 
 
+def weighted_target_roas(config: dict[str, Any]) -> Decimal:
+    """整体加权目标 = 老客目标×基准占比 + 新客目标×(1-基准占比)。
+
+    两项目标与「基准占比」都来自「预算规则设置」表（analyzer.load_rules_from_bitable
+    把它们写进 config 的 target_roas_rtg / target_roas_non_rtg / max_rtg_budget_ratio），
+    因此表值一改，这里立刻跟着变；三者都不全时才退回 config.weighted_target_roas 老常数。
+    """
+    rtg = config.get("target_roas_rtg")
+    non_rtg = config.get("target_roas_non_rtg")
+    share = config.get("max_rtg_budget_ratio")
+    if rtg is None or non_rtg is None or share is None:
+        return Decimal(str(config["weighted_target_roas"]))
+    share = Decimal(str(share))
+    return Decimal(str(rtg)) * share + Decimal(str(non_rtg)) * (Decimal("1") - share)
+
+
 def determine_account_mode(
     total_roas: Decimal | None,
     config: dict[str, Any],
@@ -127,7 +143,7 @@ def determine_account_mode(
         and today_spend >= min_spend
     ):
         judge_roas = total_roas * (Decimal("1") - blend) + today_roas * blend
-    weighted_target = Decimal(str(config["weighted_target_roas"]))
+    weighted_target = weighted_target_roas(config)
     aggressive_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["aggressive_above_weighted_pct"]))
     conservative_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["conservative_below_weighted_pct"]))
     if judge_roas >= aggressive_threshold:
