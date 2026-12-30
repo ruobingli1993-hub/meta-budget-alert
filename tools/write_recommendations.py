@@ -7,6 +7,8 @@ import pathlib
 import time
 import json
 import requests
+
+from tools.budget_rules import load_budget_rules as _load_budget_rules
 from datetime import datetime
 
 
@@ -104,68 +106,6 @@ def _expire_stale_pending(base_token, table_id, headers, now_ms):
             raise RuntimeError(f"过期回写失败: {res}")
         done += len(chunk)
     return done
-
-
-_RULES_CACHE: dict = {}
-
-
-def _load_budget_rules(base_token, headers):
-    """唯一口径：从「预算规则设置」表读老客/新客ROI目标与总预算上限。
-
-    决策侧 analyzer.load_rules_from_bitable 读的是同一张表的同三个字段；
-    这里读不到才回落 config.json，并在日志标注 fallback。
-    """
-    if _RULES_CACHE:
-        return _RULES_CACHE
-
-    rules = {"target_roas_rtg": 2.5, "target_roas_non_rtg": 2.0, "budget_cap_usd": 3500.0,
-             "_source": "default"}
-    try:
-        cfg_path = pathlib.Path(__file__).resolve().parents[1] / "skills" / "budget_manager" / "config.json"
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        rules["target_roas_rtg"] = float(cfg.get("target_roas_rtg", rules["target_roas_rtg"]))
-        rules["target_roas_non_rtg"] = float(cfg.get("target_roas_non_rtg", rules["target_roas_non_rtg"]))
-        rules["budget_cap_usd"] = float(cfg.get("budget_cap_usd", rules["budget_cap_usd"]))
-        rules["_source"] = "config"
-    except Exception as e:
-        print(f"Warning: 读 config.json 失败: {e}")
-
-    try:
-        tables = requests.get(
-            f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base_token}/tables",
-            headers=headers, timeout=10,
-        ).json()
-        rules_table_id = next(
-            (t["table_id"] for t in tables["data"]["items"] if t["name"] == "预算规则设置"), None
-        )
-        if not rules_table_id:
-            print("Warning: 「预算规则设置」表不存在，ROI目标/上限回落 config")
-        else:
-            items = requests.get(
-                f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base_token}/tables/{rules_table_id}/records?page_size=50",
-                headers=headers, timeout=10,
-            ).json()["data"]["items"]
-            m = {
-                _cell_text(i["fields"].get("规则名称", "")): _cell_text(i["fields"].get("当前值", ""))
-                for i in items
-            }
-            for key, name in (
-                ("target_roas_rtg", "老客ROI目标"),
-                ("target_roas_non_rtg", "新客ROI目标"),
-                ("budget_cap_usd", "总预算上限"),
-            ):
-                if m.get(name):
-                    rules[key] = float(m[name])
-            rules["_source"] = "规则表"
-    except Exception as e:
-        print(f"Warning: 读「预算规则设置」失败（回落 config）: {e}")
-
-    print(
-        f"口径来源 {rules['_source']}: 老客 {rules['target_roas_rtg']:.2f} / "
-        f"新客 {rules['target_roas_non_rtg']:.2f} / cap ${rules['budget_cap_usd']:.0f}"
-    )
-    _RULES_CACHE.update(rules)
-    return rules
 
 
 def write_recommendations_to_bitable(recommendations, run_id):

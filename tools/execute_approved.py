@@ -6,7 +6,7 @@ GitHub Actions 执行器：轮询飞书审批表，执行已同意的调价建�
 2. 查询审批表中「审批状态=已同意」的记录
 3. 对每条记录：
    a. 先标记为「执行中」（防止重复执行）
-   b. 复算安全门禁（$80地板、$2500上限、≤50%变动）
+   b. 复算安全门禁（地板、总预算上限、单次幅度均读「预算规则设置」表）
    c. 调Meta API改预算
    d. 回写「已执行」+ 执行结果
 4. 全部完成
@@ -19,6 +19,23 @@ import time
 import uuid
 import requests
 from datetime import datetime
+
+# 以 `python tools/execute_approved.py` 运行时 sys.path[0] 是 tools/，
+# 把仓库根加进来才能复用 config.ACCOUNT_CONFIGS 与 tools.budget_rules（唯一口径）。
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# 执行器的依赖只有 requests；config.py 顶层 import 了 python-dotenv，
+# 这里补一个空壳，避免为了读账户清单去改工作流依赖。
+try:
+    import dotenv  # noqa: F401
+except ImportError:
+    import types as _types
+    _dotenv = _types.ModuleType("dotenv")
+    _dotenv.load_dotenv = lambda *a, **k: None
+    sys.modules["dotenv"] = _dotenv
+
+from config import ACCOUNT_CONFIGS  # noqa: E402
+from tools.budget_rules import load_budget_rules  # noqa: E402
 
 # 本地测试用：自动加载同目录上级的.env
 try:
@@ -44,17 +61,57 @@ TABLE_ID = os.environ["FEISHU_TABLE_ID"]
 META_ACCESS_TOKEN = os.environ["META_ACCESS_TOKEN"]
 META_API_VERSION = "v21.0"
 
-# 安全门禁
+# 安全门禁（默认值仅作兜底，实际以「预算规则设置」表为准）
 BUDGET_FLOOR_USD = 80.0       # 地板：低于$80不动
-MAX_CHANGE_PCT = 0.50         # 单次变动最多50%
+MAX_CHANGE_PCT = 0.30         # 单次变动最多±30%（规则表「24h内最高调整幅度」）
 
 
-def get_budget_cap_from_base(token):
-    """从多维表读总预算上限"""
-    # 读预算规则设置表
-    url = f"https://open.feishu.cn/open-apis/bitable/v1/apps/{BASE_TOKEN}/tables/{TABLE_ID}/records?page_size=100"
-    # 不对，规则表是另一个表，我先写死$3500
-    return 3500.0
+def get_budget_rules():
+    """读「预算规则设置」表（与扫描侧同一份口径）。
+
+    读不到表时返回 config 兜底值，由调用方按动作决定是否继续：
+    加预算必须 source == "规则表"，否则拒绝执行（fail-closed）。
+    """
+    return load_budget_rules(BASE_TOKEN)
+
+
+def meta_list(path, params):
+    """分页拉 Meta 列表接口"""
+    out = []
+    url = f"https://graph.facebook.com/{META_API_VERSION}/{path}"
+    q = dict(params)
+    q["access_token"] = META_ACCESS_TOKEN
+    while url:
+        r = requests.get(url, params=q, timeout=20)
+        r.raise_for_status()
+        body = r.json()
+        out.extend(body.get("data", []))
+        url = (body.get("paging") or {}).get("next")
+        q = None  # next 里已带完整 query
+    return out
+
+
+def get_total_budget_usd():
+    """当前总预算 = 扫描范围内（performance）账户所有 ACTIVE 层级的日预算之和。
+
+    与 analyzer.preview 同口径：campaign.daily_budget 与 adset.daily_budget 直接相加
+    （CBO 的预算在 campaign、ABO 在 adset，不会重复）。
+    """
+    total = 0.0
+    perf_type = get_budget_rules().get("performance_account_type", "performance")
+    for acc in ACCOUNT_CONFIGS:
+        if acc.account_type != perf_type:
+            continue
+        for c in meta_list(f"act_{acc.account_id}/campaigns",
+                           {"fields": "daily_budget,effective_status", "limit": 200}):
+            if c.get("effective_status") == "ACTIVE" and c.get("daily_budget"):
+                total += float(c["daily_budget"]) / 100
+        for a in meta_list(f"act_{acc.account_id}/adsets",
+                           {"fields": "daily_budget,effective_status", "limit": 500}):
+            if a.get("effective_status") == "ACTIVE" and a.get("daily_budget"):
+                total += float(a["daily_budget"]) / 100
+    print(f"  当前总预算（Meta 实时，ACTIVE 合计）= ${total:.2f}")
+    return total
 
 
 def get_tenant_token():
@@ -152,6 +209,32 @@ def get_record(token, record_id):
     return r.json().get("data", {}).get("record", {})
 
 
+def check_gates(current_usd, suggested_usd, rules_cfg):
+    """复算安全门禁：地板 / 总预算上限（仅加预算）/ 单次幅度，任一不过就 raise。
+
+    rules_cfg 必须来自「预算规则设置」表；表读不到时加预算直接拒绝（fail-closed）。
+    """
+    floor_usd = float(rules_cfg["min_budget_floor"])
+    budget_cap = float(rules_cfg["budget_cap_usd"])
+    max_change_pct = float(rules_cfg["max_change_pct"])
+
+    if suggested_usd < floor_usd:
+        raise ValueError(f"建议预算 ${suggested_usd:.2f} 低于地板 ${floor_usd:.0f}，跳过")
+
+    # 只有加预算才卡总预算cap，减预算不卡
+    if suggested_usd > current_usd:
+        if rules_cfg.get("source") != "规则表":
+            raise RuntimeError("「预算规则设置」表读取失败，无法确认总预算上限，本次不加预算（fail-closed）")
+        total_current = get_total_budget_usd()
+        new_total = total_current + (suggested_usd - current_usd)
+        if new_total > budget_cap:
+            raise ValueError(f"加预算后总预算约 ${new_total:.0f} 超过上限 ${budget_cap:.0f}，跳过")
+
+    change_pct = abs(suggested_usd - current_usd) / current_usd if current_usd > 0 else 0
+    if change_pct > max_change_pct:
+        raise ValueError(f"变动幅度 {change_pct:.1%} 超过最大 {max_change_pct:.0%}，跳过")
+
+
 def execute_one(token, record):
     """执行单条调价建议"""
     rid = record["record_id"]
@@ -200,28 +283,12 @@ def execute_one(token, record):
         "执行结果": "已接单，正在调用Meta API...",
     })
 
-    # 读总预算上限
-    budget_cap = get_budget_cap_from_base(token)
+    # 读口径（唯一来源）
+    rules_cfg = get_budget_rules()
 
     try:
         # 2) 复算安全门禁
-        if suggested_usd < BUDGET_FLOOR_USD:
-            raise ValueError(f"建议预算 ${suggested_usd:.2f} 低于地板 ${BUDGET_FLOOR_USD:.0f}，跳过")
-        
-        # 只有加预算才卡总预算cap，减预算不卡
-        if suggested_usd > current_usd:
-            # 加预算：算一下总预算会不会超cap
-            # 这里简化：先假设当前总预算是3000，加完这个实体的增量，看看超不超3500
-            # 更准确的逻辑要拉所有账户的预算加总
-            total_current_estimate = 3000  # 简化值，后面改成从Meta实时拉
-            delta = suggested_usd - current_usd
-            new_total = total_current_estimate + delta
-            if new_total > budget_cap:
-                raise ValueError(f"加预算后总预算约 ${new_total:.0f} 超过上限 ${budget_cap:.0f}，跳过")
-        
-        change_pct = abs(suggested_usd - current_usd) / current_usd if current_usd > 0 else 0
-        if change_pct > MAX_CHANGE_PCT:
-            raise ValueError(f"变动幅度 {change_pct:.1%} 超过最大 {MAX_CHANGE_PCT:.0%}，跳过")
+        check_gates(current_usd, suggested_usd, rules_cfg)
 
         # 3) 实时拉Meta当前预算（防止影子扫描后预算已变）
         live_cents, live_name = meta_get_budget(entity_id)
@@ -318,9 +385,9 @@ def main():
     # 发消息
     if success_count > 0 or fail_count > 0:
         try:
-            cap_usd = get_budget_cap_from_base(token)
+            cap_txt = f"${float(get_budget_rules()['budget_cap_usd']):.0f}"
         except Exception:
-            cap_usd = BUDGET_FLOOR_USD * 0 + 3500.0
+            cap_txt = "未读到（规则表读取失败）"
         msg = f"=== 调价执行完成 ===\n"
         msg += f"成功: {success_count} 条\n"
         if success_list:
@@ -330,7 +397,7 @@ def main():
             msg += f"\n失败: {fail_count} 条\n"
             for f in fail_list:
                 msg += f"  ❌ {f}\n"
-        msg += f"\n【预算】总预算 cap ${cap_usd:.0f}"
+        msg += f"\n【预算】总预算 cap {cap_txt}"
         try:
             send_feishu_message(token, msg)
             print(f"  已发飞书消息")
