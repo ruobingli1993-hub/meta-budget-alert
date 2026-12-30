@@ -13,6 +13,8 @@ WRITE_ACTIONS = {
     "INCREASE_20",
     "INCREASE_15",
     "INCREASE_10",
+    "INCREASE_5",
+    "ROLLBACK",
     "DECREASE_25",
     "DECREASE_20",
     "DECREASE_15",
