@@ -1,11 +1,10 @@
 name: Check Meta Ad Account Budget
-
 on:
-  # Keep this workflow active as the independent recovery path for budget alerts.
-  schedule:
-    # Primary: every hour at minute 17. Recovery: minute 47, and exits when primary succeeded.
-    - cron: "17 * * * *"
-    - cron: "47 * * * *"
+  # 2026-12-30 停用定时：余额告警改由本机 BalancePatrol48h（balance_patrol.py）统一出，48 小时一次。
+  # 保留 workflow_dispatch，需要手动补跑/排查时还能点 Run workflow。
+  # schedule:
+  #   - cron: "17 * * * *"
+  #   - cron: "47 * * * *"
   workflow_dispatch:
     inputs:
       triggered_at:
