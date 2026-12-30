@@ -105,59 +105,14 @@ def _expire_stale_pending(base_token, table_id, headers, now_ms):
     return done
 
 
-def _load_roas_targets(base_token, headers):
-    """目标ROAS与规则引擎同源：优先「预算规则设置」表的 老客ROI目标/新客ROI目标，
-    其次 skills/budget_manager/config.json，最后默认 2.5/2.0。"""
-    rtg_target, non_rtg_target = 2.5, 2.0
-    cfg_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "skills", "budget_manager", "config.json",
-    )
-    try:
-        cfg = json.loads(open(cfg_path, encoding="utf-8").read())
-        rtg_target = float(cfg.get("target_roas_rtg", rtg_target))
-        non_rtg_target = float(cfg.get("target_roas_non_rtg", non_rtg_target))
-    except Exception as e:
-        print(f"Warning: 读 config.json 的 ROI 目标失败（用默认值）: {e}")
-    try:
-        tables = requests.get(
-            f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base_token}/tables",
-            headers=headers, timeout=10,
-        ).json()
-        rules_table_id = next(
-            (t["table_id"] for t in tables["data"]["items"] if t["name"] == "预算规则设置"),
-            None,
-        )
-        if rules_table_id:
-            resp = requests.get(
-                f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base_token}/tables/{rules_table_id}/records?page_size=50",
-                headers=headers, timeout=10,
-            ).json()
-            rules = {}
-            for item in resp["data"]["items"]:
-                rules[_cell_text(item["fields"].get("规则名称", ""))] = _cell_text(item["fields"].get("当前值", ""))
-            if rules.get("老客ROI目标"):
-                rtg_target = float(rules["老客ROI目标"])
-            if rules.get("新客ROI目标"):
-                non_rtg_target = float(rules["新客ROI目标"])
-        else:
-            print("Warning: 「预算规则设置」表不存在，ROI 目标用 config/默认值")
-    except Exception as e:
-        print(f"Warning: 读「预算规则设置」ROI 目标失败（用 config/默认值）: {e}")
-    print(f"目标ROAS: 老客 {rtg_target:.2f} / 新客 {non_rtg_target:.2f}")
-    return rtg_target, non_rtg_target
-
-
 def write_recommendations_to_bitable(recommendations, run_id):
     base_token = os.environ.get("FEISHU_BASE_TOKEN", "TivqbYjK9a2DRbsfVs7cdlo9nJg")
     table_id = os.environ.get("FEISHU_TABLE_ID", "tblfNw0JE6uL4D1d")
     token = get_tenant_token()
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
-    rtg_target, non_rtg_target = _load_roas_targets(base_token, headers)
-
-    increase_actions = {"INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"}
-    decrease_actions = {"DECREASE_10", "DECREASE_15", "DECREASE_20", "DECREASE_25"}
+    increase_actions = {"INCREASE_5", "INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"}
+    decrease_actions = {"DECREASE_10", "DECREASE_15", "DECREASE_20", "DECREASE_25", "ROLLBACK"}
     all_actions = increase_actions | decrease_actions
 
     written = 0
@@ -174,14 +129,22 @@ def write_recommendations_to_bitable(recommendations, run_id):
     for rec in recommendations:
         action = getattr(rec, "proposed_action", "")
 
+        # 账户级占位记录（无在投广告 / 取数异常）不进审批表：没有可审批的实体，
+        # 只在群摘要里提示，避免审批表出现空对象ID的噪声行
+        if (getattr(rec, "entity_level", "") or "") == "Account":
+            print(f"Skip account-level record: {getattr(rec, 'account_name', '')} | {action}")
+            continue
+
         # 决定审批状态：所有实体都给用户审批，系统保守不代表用户不能拍板
         if action in increase_actions or action in decrease_actions or action in {"NO_CHANGE", "DATA_INSUFFICIENT", "COOLDOWN"}:
             approval_status = "待审批"
         else:
             approval_status = "数据异常"
 
-        # 从action（如"INCREASE_15"）拆出决策类型
-        if action.startswith("INCREASE"):
+        # 从action（如"INCREASE_15"）拆出决策类型；日内回滚本质是降预算
+        if action == "ROLLBACK":
+            decision_type = "DECREASE"
+        elif action.startswith("INCREASE"):
             decision_type = "INCREASE"
         elif action.startswith("DECREASE"):
             decision_type = "DECREASE"
@@ -217,8 +180,8 @@ def write_recommendations_to_bitable(recommendations, run_id):
 
         # 受众：RTG=老客/再营销，否则新客
         audience = "老客/再营销" if rtg == "Yes" else "新客"
-        # 目标ROAS：与规则引擎同源（预算规则设置表 → config.json → 默认）
-        target_roas = round(rtg_target if rtg == "Yes" else non_rtg_target, 2)
+        # 目标ROAS：RTG 2.5，新客 2.0
+        target_roas = 2.5 if rtg == "Yes" else 2.0
 
         # 数据快照文本（近7天+今天漏斗）
         snap_parts = []
@@ -279,11 +242,15 @@ def write_recommendations_to_bitable(recommendations, run_id):
         else:
             print(f"Write failed for {getattr(rec, 'campaign_name', 'unknown')}: {r.text[:300]}")
 
-    # 写完后发消息提醒（不管有没有建议都发）
-    try:
-        send_approval_notification(recommendations, written, run_id)
-    except Exception as e:
-        print(f"Notification failed (ignored): {e}")
+    # 写完后发消息提醒：默认不发，避免同一轮扫描出现「群摘要 + 应用卡片」两条重复消息
+    # 需要时在 workflow/env 里设 FEISHU_SCAN_CARD=on
+    if os.getenv("FEISHU_SCAN_CARD", "off").strip().lower() in {"on", "1", "true", "yes"}:
+        try:
+            send_approval_notification(recommendations, written, run_id)
+        except Exception as e:
+            print(f"Notification failed (ignored): {e}")
+    else:
+        print(f"Scan card notification skipped (FEISHU_SCAN_CARD=off), written={written}")
 
     return written
 
@@ -324,7 +291,7 @@ def send_approval_notification(recommendations, written_count: int, run_id: str)
         action = getattr(rec, "proposed_action", "")
         if action.startswith("INCREASE"):
             increase_count += 1
-        elif action.startswith("DECREASE"):
+        elif action.startswith("DECREASE") or action == "ROLLBACK":
             decrease_count += 1
         else:
             no_change_count += 1
