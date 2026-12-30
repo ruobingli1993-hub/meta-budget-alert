@@ -119,39 +119,97 @@ def weighted_target_roas(config: dict[str, Any], rtg_share: Decimal | None = Non
     return Decimal(str(rtg)) * share + Decimal(str(non_rtg)) * (Decimal("1") - share)
 
 
+def _time_blended_roas(
+    roas_3d: Decimal | None,
+    today_roas: Decimal | None,
+    today_clicks: Decimal | None,
+    config: dict[str, Any],
+) -> tuple[Decimal | None, str]:
+    """时间维加权：当天占 blend，3天占其余；当天点击不足门槛时退回纯3天。
+
+    样本门槛用 click 数而不是花费：点击是漏斗率的分母，没有点击谈加购率没有意义。
+    """
+    if roas_3d is None:
+        return None, ""
+    td_cfg = config.get("today_dominant") or {}
+    blend = Decimal(str(td_cfg.get("account_mode_blend", 0)))
+    min_clicks = Decimal(str(td_cfg.get("account_mode_min_today_clicks", 30)))
+    clicks = today_clicks if today_clicks is not None else Decimal("0")
+    if blend > 0 and today_roas is not None and today_roas > 0 and clicks >= min_clicks:
+        judge = roas_3d * (Decimal("1") - blend) + today_roas * blend
+        return judge, f"3天ROAS {roas_3d:.2f}／今天 {today_roas:.2f}（{clicks:.0f}clicks，当日权重{blend:.0%}，加权 {judge:.2f}）"
+    if today_roas is None or today_roas <= 0:
+        why = f"今天{clicks:.0f}clicks还没有成交"
+    elif clicks < min_clicks:
+        why = f"今天只有{clicks:.0f}clicks，未达{min_clicks:.0f}的门槛"
+    else:
+        why = "今天数据不可用"
+    return roas_3d, f"3天ROAS {roas_3d:.2f}（{why}，按3天判）"
+
+
+def account_mode_from_roas(
+    self_3d_roas: Decimal | None,
+    config: dict[str, Any],
+    self_today_roas: Decimal | None = None,
+    self_today_clicks: Decimal | None = None,
+    all_3d_roas: Decimal | None = None,
+    all_today_roas: Decimal | None = None,
+    all_today_clicks: Decimal | None = None,
+) -> tuple[str, str]:
+    """账户模式判定：先按时间加权（当天为主），再按空间加权（全账户 vs 本账户）。
+
+    返回 (mode, 判定说明)。
+    """
+    self_judge, self_txt = _time_blended_roas(self_3d_roas, self_today_roas, self_today_clicks, config)
+    if self_judge is None:
+        return "normal", "本账户3天ROAS不可用，按正常模式"
+
+    weights = (config.get("today_dominant") or {}).get("account_mode_scope_weights") or {}
+    w_all = Decimal(str(weights.get("all_accounts", 0)))
+    w_self = Decimal(str(weights.get("self", 1)))
+    judge = self_judge
+    scope_txt = ""
+    if w_all > 0 and all_3d_roas is not None:
+        all_judge, all_txt = _time_blended_roas(all_3d_roas, all_today_roas, all_today_clicks, config)
+        if all_judge is not None:
+            judge = all_judge * w_all + self_judge * w_self
+            scope_txt = f"；全账户加权 {all_judge:.2f}（{all_txt}）×{w_all:.0%} + 本账户 {self_judge:.2f}×{w_self:.0%}"
+
+    weighted_target = weighted_target_roas(config)
+    aggressive_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["aggressive_above_weighted_pct"]))
+    conservative_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["conservative_below_weighted_pct"]))
+    if judge >= aggressive_threshold:
+        mode = "aggressive"
+        verdict = f"≥ 加权目标{weighted_target:.2f}×{config['auto_mode_thresholds']['aggressive_above_weighted_pct']:.1f}，判定放量模式"
+    elif judge <= conservative_threshold:
+        mode = "conservative"
+        verdict = f"≤ 加权目标{weighted_target:.2f}×{config['auto_mode_thresholds']['conservative_below_weighted_pct']:.1f}，判定保守模式"
+    else:
+        mode = "normal"
+        verdict = f"在加权目标{weighted_target:.2f}区间内，判定正常模式"
+    return mode, f"本账户{self_txt}{scope_txt}，合计 {judge:.2f}{verdict}"
+
+
 def determine_account_mode(
     total_roas: Decimal | None,
     config: dict[str, Any],
     today_roas: Decimal | None = None,
-    today_spend: Decimal | None = None,
+    today_clicks: Decimal | None = None,
+    all_3d_roas: Decimal | None = None,
+    all_today_roas: Decimal | None = None,
+    all_today_clicks: Decimal | None = None,
 ) -> str:
-    """判断总账户模式：aggressive / normal / conservative
-
-    当天有成交且花费够量时，用「当天×blend + 3天×(1-blend)」的加权ROAS判模式，
-    让当天表现占主导；当日样本不足时退回纯3天。
-    """
-    if total_roas is None:
-        return "normal"
-    td_cfg = config.get("today_dominant") or {}
-    blend = Decimal(str(td_cfg.get("account_mode_blend", 0)))
-    min_spend = Decimal(str(td_cfg.get("account_mode_min_today_spend_usd", 50)))
-    judge_roas = total_roas
-    if (
-        blend > 0
-        and today_roas is not None
-        and today_roas > 0
-        and today_spend is not None
-        and today_spend >= min_spend
-    ):
-        judge_roas = total_roas * (Decimal("1") - blend) + today_roas * blend
-    weighted_target = weighted_target_roas(config)
-    aggressive_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["aggressive_above_weighted_pct"]))
-    conservative_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["conservative_below_weighted_pct"]))
-    if judge_roas >= aggressive_threshold:
-        return "aggressive"
-    if judge_roas <= conservative_threshold:
-        return "conservative"
-    return "normal"
+    """兼容入口：只返回模式名"""
+    mode, _ = account_mode_from_roas(
+        total_roas,
+        config,
+        self_today_roas=today_roas,
+        self_today_clicks=today_clicks,
+        all_3d_roas=all_3d_roas,
+        all_today_roas=all_today_roas,
+        all_today_clicks=all_today_clicks,
+    )
+    return mode
 
 
 def determine_entity_regime(roas_3d: Decimal | None, target_roas: Decimal, config: dict[str, Any]) -> tuple[str, str]:
@@ -405,24 +463,20 @@ def funnel_probe_action(
 ) -> tuple[str | None, str]:
     """当天有花费但 0 成交时的首轮试探：只看加购率绝对值 vs 7天基线。
 
-    返回 (动作 or None, 说明)。门槛不满足时返回 (None, 原因)。
+    样本门槛按 click 数判（点击是漏斗率的分母，花多少不决定样本够不够）。
+    两档：加购率≥1.5倍 → +10%；≥1.2倍 → +5%；低于1.2倍不放量。
+    结账率弱（<7天0.8倍）不封杀，只把 +10% 压回 +5%。
     """
     probe_cfg = (config.get("today_dominant") or {}).get("funnel_probe") or {}
-    min_spend = Decimal(str(probe_cfg.get("min_today_spend_usd", 30)))
-    min_ratio = Decimal(str(probe_cfg.get("min_today_spend_ratio_vs_7d_daily", 0.3)))
+    min_clicks = Decimal(str(probe_cfg.get("min_today_clicks", 30)))
+    atc_strong = Decimal(str(probe_cfg.get("atc_strong_multiple", 1.5)))
     atc_good = Decimal(str(probe_cfg.get("atc_good_multiple", 1.2)))
-    atc_flat = Decimal(str(probe_cfg.get("atc_flat_multiple", 1.0)))
     checkout_weak = Decimal(str(probe_cfg.get("checkout_weak_multiple", 0.8)))
 
     if today.spend <= 0:
         return None, "当天还没有花费，漏斗样本不足"
-    if today.spend < min_spend:
-        return None, f"当天花费${today.spend:.0f}<${min_spend:.0f}，漏斗样本不足"
-
-    if avg_7d is not None and avg_7d.spend > 0:
-        daily_avg = avg_7d.spend / Decimal("7")
-        if daily_avg > 0 and today.spend < daily_avg * min_ratio:
-            return None, f"当天花费${today.spend:.0f}仅为7天日均${daily_avg:.0f}的{(today.spend/daily_avg)*100:.0f}%，样本不足"
+    if today.clicks < min_clicks:
+        return None, f"当天只有{today.clicks:.0f}次点击<{min_clicks:.0f}，漏斗样本不足"
 
     today_atc = today.atc_rate
     base_atc = avg_7d.atc_rate if avg_7d is not None else None
@@ -438,14 +492,20 @@ def funnel_probe_action(
         else None
     )
 
-    basis = f"当天加购率{today_atc*100:.1f}%（7天{base_atc*100:.1f}%，{multiple:.2f}倍）"
+    basis = f"当天{today.clicks:.0f}clicks、加购率{today_atc*100:.1f}%（7天{base_atc*100:.1f}%，{multiple:.2f}倍）"
+    weak_checkout_txt = (
+        f"结账率只有7天的{checkout_multiple:.2f}倍，上限压到+5%"
+        if checkout_multiple is not None and checkout_multiple < checkout_weak
+        else ""
+    )
+    if multiple >= atc_strong:
+        if weak_checkout_txt:
+            return "INCREASE_5", f"{basis}，加购率极好但{weak_checkout_txt}"
+        return "INCREASE_10", f"{basis}，加购率极好（≥{atc_strong:.1f}倍），当天0成交给+10%试探"
     if multiple >= atc_good:
-        if checkout_multiple is not None and checkout_multiple < checkout_weak:
-            return "INCREASE_5", f"{basis}，但结账率仅7天的{checkout_multiple:.2f}倍，漏斗中间断了，只给+5%试探"
-        return "INCREASE_10", f"{basis}，明显好于历史，当天0成交给+10%试探"
-    if multiple >= atc_flat:
-        return "INCREASE_5", f"{basis}，不低于历史，当天0成交给+5%试探"
-    return None, f"{basis}，加购率没有超过历史，不加预算"
+        tail = f"，{weak_checkout_txt}" if weak_checkout_txt else ""
+        return "INCREASE_5", f"{basis}，加购率好于历史（≥{atc_good:.1f}倍），当天0成交给+5%试探{tail}"
+    return None, f"{basis}，加购率未达{atc_good:.1f}倍，不加预算"
 
 
 def check_cooldown_limits(
