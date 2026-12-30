@@ -16,24 +16,15 @@
   "change_log_path": "logs/budget_changes.jsonl",
   "latest_budget_backup_path": "logs/latest_budget_backup.json",
   "performance_account_type": "performance",
-  "rtg_keywords": [
-    "RTG",
-    "Retargeting",
-    "Remarketing",
-    "Brand"
-  ],
-  "brand_keywords": [
-    "Brand",
-    "brand"
-  ],
-  "excluded_campaign_keywords": [
-    "tofu"
-  ],
+  "rtg_keywords": ["RTG", "Retargeting", "Remarketing", "Brand"],
+  "brand_keywords": ["Brand", "brand"],
   "allowed_actions": [
     "INCREASE_25",
     "INCREASE_20",
     "INCREASE_15",
     "INCREASE_10",
+    "INCREASE_5",
+    "ROLLBACK",
     "DECREASE_25",
     "DECREASE_20",
     "DECREASE_15",
@@ -57,44 +48,58 @@
   },
   "scene_actions": {
     "scene_1_today_pass_3d_pass": {
-      "Good": {
+      "BULL": {
         "aggressive": "INCREASE_25",
         "normal": "INCREASE_20",
         "conservative": "INCREASE_15"
       },
-      "OK": {
+      "HEALTHY": {
         "aggressive": "INCREASE_20",
         "normal": "INCREASE_15",
         "conservative": "INCREASE_10"
       },
-      "Low": "NO_CHANGE",
-      "Critical": "NO_CHANGE"
+      "NEUTRAL": "NO_CHANGE",
+      "BEAR": "NO_CHANGE",
+      "SEVERE_BEAR": "NO_CHANGE"
     },
     "scene_2_today_pass_3d_neutral": {
-      "default": "INCREASE_10"
+      "default": "INCREASE_15"
     },
     "scene_3_today_pass_3d_below": {
-      "default": "NO_CHANGE"
+      "default": "INCREASE_10"
     },
     "scene_4_today_neutral_3d_pass": {
-      "aggressive": "INCREASE_10",
-      "normal": "NO_CHANGE",
-      "conservative": "NO_CHANGE"
+      "default": "INCREASE_10"
     },
     "scene_5_today_below_3d_pass": {
-      "aggressive": "NO_CHANGE",
-      "normal": "NO_CHANGE",
-      "conservative": "DECREASE_10"
+      "default": "DECREASE_10"
     },
     "scene_6_today_neutral_3d_neutral": {
       "default": "NO_CHANGE"
     },
     "scene_7_today_below_3d_neutral": {
-      "default": "DECREASE_10"
+      "default": "DECREASE_15"
     },
     "scene_8_today_below_3d_below": {
-      "Low": "DECREASE_15",
-      "Critical": "DECREASE_25"
+      "BEAR": "DECREASE_15",
+      "SEVERE_BEAR": "DECREASE_25"
+    }
+  },
+  "today_dominant": {
+    "account_mode_blend": 0.6,
+    "account_mode_min_today_spend_usd": 50,
+    "skip_when_no_today_spend": true,
+    "funnel_probe": {
+      "min_today_spend_usd": 30,
+      "min_today_spend_ratio_vs_7d_daily": 0.3,
+      "atc_good_multiple": 1.2,
+      "atc_flat_multiple": 1.0,
+      "checkout_weak_multiple": 0.8,
+      "severe_3d_multiple": 0.6
+    },
+    "rollback": {
+      "atc_weak_multiple": 0.8,
+      "bad_today_roas_multiple": 0.8
     }
   },
   "sample_protection": {
@@ -106,23 +111,5 @@
     "max_same_direction_days": 3,
     "cooldown_days_after_streak": 2,
     "learning_max_adjustment_pct": 10
-  },
-  "regime_bands": [
-    [
-      "Good",
-      1.2
-    ],
-    [
-      "OK",
-      0.8
-    ],
-    [
-      "Low",
-      0.6
-    ],
-    [
-      "Critical",
-      null
-    ]
-  ]
+  }
 }
