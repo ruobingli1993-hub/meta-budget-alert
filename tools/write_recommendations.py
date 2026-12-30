@@ -3,6 +3,7 @@
 只写有调价建议的记录（INCREASE/DECREASE），NO_CHANGE/DATA_ERROR不写。
 """
 import os
+import pathlib
 import time
 import json
 import requests
@@ -105,11 +106,74 @@ def _expire_stale_pending(base_token, table_id, headers, now_ms):
     return done
 
 
+_RULES_CACHE: dict = {}
+
+
+def _load_budget_rules(base_token, headers):
+    """唯一口径：从「预算规则设置」表读老客/新客ROI目标与总预算上限。
+
+    决策侧 analyzer.load_rules_from_bitable 读的是同一张表的同三个字段；
+    这里读不到才回落 config.json，并在日志标注 fallback。
+    """
+    if _RULES_CACHE:
+        return _RULES_CACHE
+
+    rules = {"target_roas_rtg": 2.5, "target_roas_non_rtg": 2.0, "budget_cap_usd": 3500.0,
+             "_source": "default"}
+    try:
+        cfg_path = pathlib.Path(__file__).resolve().parents[1] / "skills" / "budget_manager" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        rules["target_roas_rtg"] = float(cfg.get("target_roas_rtg", rules["target_roas_rtg"]))
+        rules["target_roas_non_rtg"] = float(cfg.get("target_roas_non_rtg", rules["target_roas_non_rtg"]))
+        rules["budget_cap_usd"] = float(cfg.get("budget_cap_usd", rules["budget_cap_usd"]))
+        rules["_source"] = "config"
+    except Exception as e:
+        print(f"Warning: 读 config.json 失败: {e}")
+
+    try:
+        tables = requests.get(
+            f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base_token}/tables",
+            headers=headers, timeout=10,
+        ).json()
+        rules_table_id = next(
+            (t["table_id"] for t in tables["data"]["items"] if t["name"] == "预算规则设置"), None
+        )
+        if not rules_table_id:
+            print("Warning: 「预算规则设置」表不存在，ROI目标/上限回落 config")
+        else:
+            items = requests.get(
+                f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base_token}/tables/{rules_table_id}/records?page_size=50",
+                headers=headers, timeout=10,
+            ).json()["data"]["items"]
+            m = {
+                _cell_text(i["fields"].get("规则名称", "")): _cell_text(i["fields"].get("当前值", ""))
+                for i in items
+            }
+            for key, name in (
+                ("target_roas_rtg", "老客ROI目标"),
+                ("target_roas_non_rtg", "新客ROI目标"),
+                ("budget_cap_usd", "总预算上限"),
+            ):
+                if m.get(name):
+                    rules[key] = float(m[name])
+            rules["_source"] = "规则表"
+    except Exception as e:
+        print(f"Warning: 读「预算规则设置」失败（回落 config）: {e}")
+
+    print(
+        f"口径来源 {rules['_source']}: 老客 {rules['target_roas_rtg']:.2f} / "
+        f"新客 {rules['target_roas_non_rtg']:.2f} / cap ${rules['budget_cap_usd']:.0f}"
+    )
+    _RULES_CACHE.update(rules)
+    return rules
+
+
 def write_recommendations_to_bitable(recommendations, run_id):
     base_token = os.environ.get("FEISHU_BASE_TOKEN", "TivqbYjK9a2DRbsfVs7cdlo9nJg")
     table_id = os.environ.get("FEISHU_TABLE_ID", "tblfNw0JE6uL4D1d")
     token = get_tenant_token()
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    rules = _load_budget_rules(base_token, headers)
 
     increase_actions = {"INCREASE_5", "INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25"}
     decrease_actions = {"DECREASE_10", "DECREASE_15", "DECREASE_20", "DECREASE_25", "ROLLBACK"}
@@ -180,8 +244,10 @@ def write_recommendations_to_bitable(recommendations, run_id):
 
         # 受众：RTG=老客/再营销，否则新客
         audience = "老客/再营销" if rtg == "Yes" else "新客"
-        # 目标ROAS：RTG 2.5，新客 2.0
-        target_roas = 2.5 if rtg == "Yes" else 2.0
+        # 目标ROAS：与决策同源（预算规则设置表的老客/新客目标）
+        target_roas = round(
+            rules["target_roas_rtg"] if rtg == "Yes" else rules["target_roas_non_rtg"], 2
+        )
 
         # 数据快照文本（近7天+今天漏斗）
         snap_parts = []
@@ -329,15 +395,11 @@ def send_approval_notification(recommendations, written_count: int, run_id: str)
         timeout=10,
     )
     token = r.json()["tenant_access_token"]
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    rules = _load_budget_rules(base_token, headers)
 
     # 消息内容
-    total_budget_cap = 3500
-    try:
-        import pathlib
-        cfg_path = pathlib.Path(__file__).resolve().parents[1] / "skills" / "budget_manager" / "config.json"
-        total_budget_cap = json.loads(cfg_path.read_text(encoding="utf-8")).get("budget_cap_usd", 3500)
-    except Exception:
-        pass
+    total_budget_cap = rules["budget_cap_usd"]
 
     # 各账户宏观表现（账户级当日+近3天窗口，同账户只取一条）
     MODE_CN = {"aggressive": "放量模式", "normal": "正常模式", "conservative": "保守模式"}
@@ -398,10 +460,22 @@ def send_approval_notification(recommendations, written_count: int, run_id: str)
         roas = value / spend
         return "达标" if roas >= target else "未达标"
 
-    try:
-        target_roas = float(json.loads((pathlib.Path(__file__).resolve().parents[1] / "skills" / "budget_manager" / "config.json").read_text(encoding="utf-8")).get("weighted_target_roas", 2.15))
-    except Exception:
-        target_roas = 2.15
+    # 整体加权目标与决策同源：表里的老客/新客目标 × 本轮实际老客预算占比，不再用写死的 2.15
+    rtg_budget = non_rtg_budget = 0.0
+    for rec in recommendations:
+        try:
+            b = float(getattr(rec, "current_budget", 0) or 0)
+        except (TypeError, ValueError):
+            b = 0.0
+        if (getattr(rec, "rtg", "No") or "No") == "Yes":
+            rtg_budget += b
+        else:
+            non_rtg_budget += b
+    total_roas_budget = rtg_budget + non_rtg_budget
+    rtg_share = (rtg_budget / total_roas_budget) if total_roas_budget > 0 else 0.30
+    target_roas = round(
+        rtg_share * rules["target_roas_rtg"] + (1 - rtg_share) * rules["target_roas_non_rtg"], 2
+    )
 
     today_roas = sum_today_value / sum_today_spend if sum_today_spend > 0 else 0
     d3_roas = sum_3d_value / sum_3d_spend if sum_3d_spend > 0 else 0
@@ -414,8 +488,8 @@ def send_approval_notification(recommendations, written_count: int, run_id: str)
         f"**本次扫描结果**\n"
         f"放量 {increase_count} 条 | 控量 {decrease_count} 条 | 不变 {no_change_count} 条\n\n"
         f"**整体表现**\n"
-        f"- 当日：花费 ${sum_today_spend:.0f} | 购买 {sum_today_purchase} 单 | ROAS {today_roas_txt} | {today_status}\n"
-        f"- 近3天：花费 ${sum_3d_spend:.0f} | 购买 {sum_3d_purchase} 单 | ROAS {d3_roas_txt} | {d3_status}（目标 {target_roas:.2f}）\n\n"
+        f"- 当日：花费 ${sum_today_spend:.0f} | 购买 {sum_today_purchase} 单 | ROAS {today_roas_txt} | {today_status}（目标 {target_roas:.2f}）\n"
+        f"- 近3天：花费 ${sum_3d_spend:.0f} | 购买 {sum_3d_purchase} 单 | ROAS {d3_roas_txt} | {d3_status}（目标 {target_roas:.2f} = 老客 {rules['target_roas_rtg']:.2f}×{rtg_share:.0%} + 新客 {rules['target_roas_non_rtg']:.2f}×{1 - rtg_share:.0%}）\n\n"
         f"**分账户**\n"
         + ("\n".join(acct_lines) if acct_lines else "暂无账户数据")
         + f"\n\n**预算概况**\n"
