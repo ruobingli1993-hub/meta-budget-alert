@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-30T08:53:01Z",
+ "updated_utc": "2026-12-30T12:22:54Z",
  "meta": {
   "QMDT": {
    "budget": 900.0,
@@ -22,18 +22,18 @@
    "campaign_level": 268.0,
    "adset_level": 0.0,
    "campaigns": 3,
-   "adsets": 5,
+   "adsets": 6,
    "excluded": [
     "tofu"
    ]
   }
  },
  "google": {
-  "mai": 486.38,
+  "mai": 460.7,
   "nonmai": 931.0,
   "per_account": {
    "8385977843": {
-    "mai": 486.38,
+    "mai": 460.7,
     "nonmai": 929.0,
     "count": {
      "mai": 20,
@@ -50,5 +50,5 @@
    }
   }
  },
- "google_updated_utc": "2026-12-30T08:53:01Z"
+ "google_updated_utc": "2026-12-30T12:22:54Z"
 }
