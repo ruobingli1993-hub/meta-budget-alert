@@ -87,13 +87,16 @@
   },
   "today_dominant": {
     "account_mode_blend": 0.6,
-    "account_mode_min_today_spend_usd": 50,
+    "account_mode_scope_weights": {
+      "all_accounts": 0.6,
+      "self": 0.4
+    },
+    "account_mode_min_today_clicks": 30,
     "skip_when_no_today_spend": true,
     "funnel_probe": {
-      "min_today_spend_usd": 30,
-      "min_today_spend_ratio_vs_7d_daily": 0.3,
+      "min_today_clicks": 30,
+      "atc_strong_multiple": 1.5,
       "atc_good_multiple": 1.2,
-      "atc_flat_multiple": 1.0,
       "checkout_weak_multiple": 0.8,
       "severe_3d_multiple": 0.6
     },
