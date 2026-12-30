@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -175,7 +176,22 @@ class DashboardTest(unittest.TestCase):
         preview = load_preview(self.preview_path)
         with patch.dict(os.environ, {}, clear=True):
             message = build_feishu_daily_summary(preview)
-        self.assertIn("Dashboard URL not configured", message)
+        self.assertIn("Meta 影子扫描", message)
+        self.assertIn("【结论】", message)
+        self.assertNotIn("Dashboard URL not configured", message)
+
+    def test_summary_uses_weighted_roas(self) -> None:
+        preview = load_preview(self.preview_path)
+        summary = overall_summary(preview)
+        self.assertIn("overall_verdict", summary)
+        spend = Decimal(summary["overall_spend"])
+        if summary["overall_purchase_value"] == "N/A":
+            # 转化价值字段缺失时不能算成 ROAS 0
+            self.assertEqual(summary["overall_today_roas"], "N/A")
+            return
+        value = Decimal(summary["overall_purchase_value"])
+        if spend > 0:
+            self.assertEqual(summary["overall_today_roas"], str((value / spend).quantize(Decimal("0.01"))))
 
     def test_dashboard_chart_data_separates_brand_and_performance(self) -> None:
         preview = load_preview(self.preview_path)
