@@ -212,40 +212,59 @@ def preview() -> dict[str, Any]:
     audit.append_log(config, {**audit.run_base(run_id, "preview", start_time, config, target_accounts), "event": "START"})
 
     performance_accounts = [account for account in ACCOUNT_CONFIGS if account.account_type == config["performance_account_type"]]
+
+    # 预取：先把口径内所有 performance 账户的账户级数据取回来，算「全账户合并ROAS」，
+    # 再逐个账户判定规则。预取结果复用给 analyze_account，不额外增加 API 调用。
+    prefetched: dict[str, dict[str, Any]] = {}
+    for account in performance_accounts:
+        try:
+            meta = provider.get_account_meta(account)
+            rec_3d = provider.get_insights(account, "account", "last_3_complete_days", meta=meta)[0]
+            rec_today = provider.get_insights(account, "account", "today", meta=meta)[0]
+            rec_30d = provider.get_insights(account, "account", "last_30_complete_days", meta=meta)[0]
+            prefetched[account.account_id] = {
+                "meta": meta,
+                "3d": rec_3d,
+                "today": rec_today,
+                "30d": rec_30d,
+                "3d_window": metric_window(rec_3d),
+                "today_window": metric_window(rec_today),
+            }
+        except Exception as exc:
+            logger.warning("Prefetch failed | account_id=%s | error=%s", account.account_id, exc)
+
+    all_3d_window = merge_windows([item["3d_window"] for item in prefetched.values()])
+    all_today_window = merge_windows([item["today_window"] for item in prefetched.values()])
+    global_scope = {"3d": all_3d_window, "today": all_today_window}
+
     for index, account in enumerate(performance_accounts, start=1):
         print(f"Processing Account {index}/{len(performance_accounts)}...")
-        recs = analyze_account(provider, account, config, run_id)
+        recs = analyze_account(
+            provider, account, config, run_id,
+            prefetch=prefetched.get(account.account_id), global_scope=global_scope,
+        )
         recommendations.extend(recs)
         for rec in recs:
             audit.append_log(config, {"run_id": run_id, "mode": "preview", "event": "SCAN_RESULT", **asdict(rec)})
 
     # 自动模式判断：如果mode是"auto"，根据整体ROI自动判断
     if config.get("mode", "normal") == "auto":
-        total_3d_spend = Decimal("0")
-        total_3d_purchase_value = Decimal("0")
-        total_today_spend = Decimal("0")
-        total_today_purchase_value = Decimal("0")
         total_budget = Decimal("0")
         rtg_total_budget = Decimal("0")
         for rec in recommendations:
             try:
                 if rec.entity_level == "Campaign":
-                    if rec.last_3d_spend != "N/A":
-                        total_3d_spend += Decimal(str(rec.last_3d_spend))
-                        total_3d_purchase_value += Decimal(str(rec.last_3d_purchase_value))
-                    if rec.today_spend != "N/A":
-                        total_today_spend += Decimal(str(rec.today_spend))
-                        total_today_purchase_value += Decimal(str(rec.today_purchase_value))
                     if rec.current_budget != "N/A" and rec.current_budget is not None:
                         total_budget += Decimal(str(rec.current_budget))
                         if rec.rtg == "Yes":
                             rtg_total_budget += Decimal(str(rec.current_budget))
             except:
                 pass
-        
-        roas_3d = total_3d_purchase_value / total_3d_spend if total_3d_spend > 0 else Decimal("0")
-        roas_today = total_today_purchase_value / total_today_spend if total_today_spend > 0 else Decimal("0")
-        
+
+        # 口径：口径内所有 performance 账户的账户级数据合并（品牌线不计）
+        roas_3d = all_3d_window.effective_roas or Decimal("0")
+        roas_today = all_today_window.effective_roas or Decimal("0")
+
         # 加权计算整体ROI目标：老客占比×老客目标 + 新客占比×新客目标
         rtg_ratio = rtg_total_budget / total_budget if total_budget > 0 else Decimal("0.25")
         # 加权目标统一走 rules.weighted_target_roas，这里把实际老客预算占比传进去
@@ -253,16 +272,17 @@ def preview() -> dict[str, Any]:
         
         threshold = Decimal(str(config.get("auto_mode_threshold", 0.25)))
 
-        # 当天表现占主导：当日有成交且花费够量时，用「当天×60% + 3天×40%」的加权ROI判模式
+        # 当天表现占主导：当日有成交且点击样本够量时，用「当天×60% + 3天×40%」的加权ROI判模式
         td_cfg = config.get("today_dominant") or {}
         blend = Decimal(str(td_cfg.get("account_mode_blend", 0)))
-        min_today_spend = Decimal(str(td_cfg.get("account_mode_min_today_spend_usd", 50)))
-        if blend > 0 and total_today_spend >= min_today_spend and roas_today > 0:
+        min_today_clicks = Decimal(str(td_cfg.get("account_mode_min_today_clicks", 30)))
+        today_clicks = all_today_window.clicks
+        if blend > 0 and today_clicks >= min_today_clicks and roas_today > 0:
             judge_roas = roas_3d * (1 - blend) + roas_today * blend
-            blend_note = f"；当日权重{blend:.0%}，加权ROI {judge_roas:.2f}（3天{roas_3d:.2f}／今天{roas_today:.2f}）"
+            blend_note = f"；当日权重{blend:.0%}，加权ROI {judge_roas:.2f}（3天{roas_3d:.2f}／今天{roas_today:.2f}，今天{today_clicks:.0f}clicks）"
         else:
             judge_roas = roas_3d
-            blend_note = f"；3天ROI {roas_3d:.2f}、今天{roas_today:.2f}（当日样本不足，按3天判模式）"
+            blend_note = f"；3天ROI {roas_3d:.2f}、今天{roas_today:.2f}（今天{today_clicks:.0f}clicks不足{min_today_clicks:.0f}，按3天判模式）"
 
         # 综合判断：当天为主，3天为辅
         if judge_roas > target_roas * (1 + threshold):
@@ -340,19 +360,34 @@ def preview() -> dict[str, Any]:
     return snapshot
 
 
-def analyze_account(provider: MetaDataProvider, account: Any, config: dict[str, Any], run_id: str | None = None) -> list[BudgetRecommendation]:
+def analyze_account(
+    provider: MetaDataProvider,
+    account: Any,
+    config: dict[str, Any],
+    run_id: str | None = None,
+    prefetch: dict[str, Any] | None = None,
+    global_scope: dict[str, Any] | None = None,
+) -> list[BudgetRecommendation]:
     try:
-        meta = provider.get_account_meta(account)
-        account_3d = provider.get_insights(account, "account", "last_3_complete_days", meta=meta)[0]
-        account_today = provider.get_insights(account, "account", "today", meta=meta)[0]
-        account_30d = provider.get_insights(account, "account", "last_30_complete_days", meta=meta)[0]
+        if prefetch:
+            meta = prefetch["meta"]
+            account_3d = prefetch["3d"]
+            account_today = prefetch["today"]
+            account_30d = prefetch["30d"]
+        else:
+            meta = provider.get_account_meta(account)
+            account_3d = provider.get_insights(account, "account", "last_3_complete_days", meta=meta)[0]
+            account_today = provider.get_insights(account, "account", "today", meta=meta)[0]
+            account_30d = provider.get_insights(account, "account", "last_30_complete_days", meta=meta)[0]
         account_3d_window = metric_window(account_3d)
         account_today_window = metric_window(account_today)
         account_30d_window = metric_window(account_30d)
 
         # 漏斗异常检测暂时去掉，后面版本再加
         account_funnel = False
-        account_regime, regime_reason = account_regime_from_records(account_3d, account_today, account_3d_window, account_today_window, account_funnel, config)
+        account_regime, regime_reason = account_regime_from_records(
+            account_3d, account_today, account_3d_window, account_today_window, account_funnel, config, global_scope=global_scope
+        )
         regime_inputs = regime_debug(account_3d, account_today, account_regime, regime_reason)
         print_regime_debug(account.account_id, regime_inputs)
         if run_id:
@@ -587,6 +622,23 @@ def metric_window(record: InsightRecord) -> rules.MetricWindow:
     )
 
 
+def merge_windows(windows: list[rules.MetricWindow]) -> rules.MetricWindow:
+    """多个账户的账户级窗口合并（花费、成交、漏斗计数直接相加，ROAS 由合并后总额算）"""
+
+    def total(attr: str) -> Decimal:
+        return sum((getattr(item, attr) for item in windows), Decimal("0"))
+
+    return rules.MetricWindow(
+        spend=total("spend"),
+        purchase=total("purchase"),
+        purchase_value=total("purchase_value"),
+        atc=total("atc"),
+        checkout=total("checkout"),
+        clicks=total("clicks"),
+        impressions=total("impressions"),
+    )
+
+
 def account_regime_from_records(
     account_3d: InsightRecord,
     account_today: InsightRecord,
@@ -594,6 +646,7 @@ def account_regime_from_records(
     account_today_window: rules.MetricWindow,
     funnel_anomaly: bool,
     config: dict[str, Any],
+    global_scope: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     if account_3d.data_status != "SUCCESS":
         return "DATA_INSUFFICIENT", f"Account 3D data_status is {account_3d.data_status}; account regime cannot be classified."
@@ -601,24 +654,17 @@ def account_regime_from_records(
         return "DATA_INSUFFICIENT", "Account 3D spend, purchase value, or ROAS is unavailable; account regime cannot be classified."
     if account_today.data_status == "ERROR":
         return "DATA_INSUFFICIENT", "Account today data_status is ERROR; account regime cannot use today."
-    mode = rules.determine_account_mode(
-        account_3d_window.roas,
+    all_3d = (global_scope or {}).get("3d")
+    all_today = (global_scope or {}).get("today")
+    return rules.account_mode_from_roas(
+        account_3d_window.effective_roas,
         config,
-        today_roas=account_today_window.roas,
-        today_spend=account_today_window.spend,
+        self_today_roas=account_today_window.effective_roas,
+        self_today_clicks=account_today_window.clicks,
+        all_3d_roas=all_3d.effective_roas if all_3d is not None else None,
+        all_today_roas=all_today.effective_roas if all_today is not None else None,
+        all_today_clicks=all_today.clicks if all_today is not None else None,
     )
-    td_cfg = config.get("today_dominant") or {}
-    blend = Decimal(str(td_cfg.get("account_mode_blend", 0)))
-    min_spend = Decimal(str(td_cfg.get("account_mode_min_today_spend_usd", 50)))
-    if blend > 0 and account_today_window.roas and account_today_window.spend >= min_spend:
-        judge = account_3d_window.roas * (Decimal("1") - blend) + account_today_window.roas * blend
-        reason = (
-            f"3天ROAS {account_3d_window.roas:.2f}／今天 {account_today_window.roas:.2f}"
-            f"（当日权重{blend:.0%}，加权 {judge:.2f}），按加权目标判断为{mode}模式"
-        )
-    else:
-        reason = f"总ROAS {account_3d_window.roas:.2f}，按加权目标判断为{mode}模式"
-    return mode, reason
 
 
 def data_error_recommendation(account: Any, error: str) -> BudgetRecommendation:
