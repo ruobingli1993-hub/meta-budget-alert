@@ -171,5 +171,11 @@
   "approval_source_label": "Google",
   "approval_status_mai": "仅核对",
   "execution_retry": false,
-  "budget_floor_note": "Google campaign 日预算普遍 $24-$130，地板按 $20/ campaign（Meta 的 $80 不适用）。"
+  "budget_floor_note": "Google campaign 日预算普遍 $24-$130，地板按 $20/ campaign（Meta 的 $80 不适用）。",
+  "atc_action_ids": [
+    "6734013031",
+    "6449775763",
+    "7397864813"
+  ],
+  "atc_note": "加购取 GA4 add_to_cart（6734013031）+ 网页 添加到购物车（6449775763）+ App 加购（7397864813），按 campaign×日 取；GA4 导入延迟 1-2 天，用最近一个有数据的日期当“最新”，前 6 天做基线；<5 次不加购事件视为无信号，不改变判定。"
 }
