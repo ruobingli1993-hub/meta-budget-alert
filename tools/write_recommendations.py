@@ -108,7 +108,7 @@ def _expire_stale_pending(base_token, table_id, headers, now_ms):
     return done
 
 
-def write_recommendations_to_bitable(recommendations, run_id):
+def write_recommendations_to_bitable(recommendations, run_id, card_text: str | None = None):
     base_token = os.environ.get("FEISHU_BASE_TOKEN", "TivqbYjK9a2DRbsfVs7cdlo9nJg")
     table_id = os.environ.get("FEISHU_TABLE_ID", "tblfNw0JE6uL4D1d")
     token = get_tenant_token()
@@ -248,11 +248,11 @@ def write_recommendations_to_bitable(recommendations, run_id):
         else:
             print(f"Write failed for {getattr(rec, 'campaign_name', 'unknown')}: {r.text[:300]}")
 
-    # 写完后发消息提醒：默认不发，避免同一轮扫描出现「群摘要 + 应用卡片」两条重复消息
-    # 需要时在 workflow/env 里设 FEISHU_SCAN_CARD=on
-    if os.getenv("FEISHU_SCAN_CARD", "off").strip().lower() in {"on", "1", "true", "yes"}:
+    # 通道分工：调价审批走应用私聊（默认开），实时数据监控走群 webhook（在 analyzer 里单独控制）
+    # 需要临时静音私聊时设 FEISHU_SCAN_CARD=off
+    if os.getenv("FEISHU_SCAN_CARD", "on").strip().lower() not in {"off", "0", "false", "no"}:
         try:
-            send_approval_notification(recommendations, written, run_id)
+            send_approval_notification(recommendations, written, run_id, card_text=card_text, table_id=table_id)
         except Exception as e:
             print(f"Notification failed (ignored): {e}")
     else:
@@ -261,8 +261,8 @@ def write_recommendations_to_bitable(recommendations, run_id):
     return written
 
 
-def send_approval_notification(recommendations, written_count: int, run_id: str):
-    """扫描完成后，给用户发总结消息（包含overall表现和建议分布）"""
+def send_approval_notification(recommendations, written_count: int, run_id: str, card_text: str | None = None, table_id: str | None = None):
+    """扫描完成后，把「本轮待审批」推送到应用私聊（调价审批通道）"""
     app_id = os.environ["FEISHU_APP_ID"]
     app_secret = os.environ["FEISHU_APP_SECRET"]
     user_open_id = "ou_2bdd5af9ba3b849a38bb372535d6708f"  # 李若冰（广告自动化调整执行器应用下的open_id）
@@ -424,24 +424,32 @@ def send_approval_notification(recommendations, written_count: int, run_id: str)
     today_status = _status(sum_today_spend, sum_today_value, target_roas)
     d3_status = _status(sum_3d_spend, sum_3d_value, target_roas)
 
-    message_content = (
-        f"**本次扫描结果**\n"
-        f"放量 {increase_count} 条 | 控量 {decrease_count} 条 | 不变 {no_change_count} 条\n\n"
-        f"**整体表现**\n"
-        f"- 当日：花费 ${sum_today_spend:.0f} | 购买 {sum_today_purchase} 单 | ROAS {today_roas_txt} | {today_status}（目标 {target_roas:.2f}）\n"
-        f"- 近3天：花费 ${sum_3d_spend:.0f} | 购买 {sum_3d_purchase} 单 | ROAS {d3_roas_txt} | {d3_status}（目标 {target_roas:.2f} = 老客 {rules['target_roas_rtg']:.2f}×{rtg_share:.0%} + 新客 {rules['target_roas_non_rtg']:.2f}×{1 - rtg_share:.0%}）\n\n"
-        f"**分账户**\n"
-        + ("\n".join(acct_lines) if acct_lines else "暂无账户数据")
-        + f"\n\n**预算概况**\n"
-        f"当前总预算 ${total_current_budget:.0f} → 建议总预算 ${total_new_budget:.0f}（{budget_change_pct:+.1f}%）；总预算cap ${total_budget_cap:.0f}"
+    pending_total = increase_count + decrease_count
+    if card_text:
+        message_content = card_text
+    else:
+        message_content = (
+            f"**本次扫描结果**\n"
+            f"放量 {increase_count} 条 | 控量 {decrease_count} 条 | 不变 {no_change_count} 条\n\n"
+            f"**整体表现**\n"
+            f"- 当日：花费 ${sum_today_spend:.0f} | 购买 {sum_today_purchase} 单 | ROAS {today_roas_txt} | {today_status}（目标 {target_roas:.2f}）\n"
+            f"- 近3天：花费 ${sum_3d_spend:.0f} | 购买 {sum_3d_purchase} 单 | ROAS {d3_roas_txt} | {d3_status}（目标 {target_roas:.2f} = 老客 {rules['target_roas_rtg']:.2f}×{rtg_share:.0%} + 新客 {rules['target_roas_non_rtg']:.2f}×{1 - rtg_share:.0%}）\n\n"
+            f"**分账户**\n"
+            + ("\n".join(acct_lines) if acct_lines else "暂无账户数据")
+            + f"\n\n**预算概况**\n"
+            f"当前总预算 ${total_current_budget:.0f} → 建议总预算 ${total_new_budget:.0f}（{budget_change_pct:+.1f}%）；总预算cap ${total_budget_cap:.0f}"
+        )
+
+    approve_url = (
+        f"https://feishu.cn/base/{base_token}?table={table_id}" if table_id else f"https://feishu.cn/base/{base_token}"
     )
 
     # 消息卡片
     card = {
         "config": {"wide_screen_mode": True},
         "header": {
-            "title": {"tag": "plain_text", "content": "📊 影子扫描完成"},
-            "template": "blue" if written_count == 0 else "orange",
+            "title": {"tag": "plain_text", "content": f"🧾 待审批 {pending_total} 条 · 影子扫描 {run_id}"},
+            "template": "orange" if pending_total else "blue",
         },
         "elements": [
             {
@@ -456,9 +464,9 @@ def send_approval_notification(recommendations, written_count: int, run_id: str)
                 "actions": [
                     {
                         "tag": "button",
-                        "text": {"tag": "plain_text", "content": "去多维表格查看"},
+                        "text": {"tag": "plain_text", "content": "去审批（调价审批表）"},
                         "type": "primary",
-                        "url": f"https://feishu.cn/base/{base_token}",
+                        "url": approve_url,
                     }
                 ],
             },
