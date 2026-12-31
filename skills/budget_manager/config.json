@@ -16,8 +16,16 @@
   "change_log_path": "logs/budget_changes.jsonl",
   "latest_budget_backup_path": "logs/latest_budget_backup.json",
   "performance_account_type": "performance",
-  "rtg_keywords": ["RTG", "Retargeting", "Remarketing", "Brand"],
-  "brand_keywords": ["Brand", "brand"],
+  "rtg_keywords": [
+    "RTG",
+    "Retargeting",
+    "Remarketing",
+    "Brand"
+  ],
+  "brand_keywords": [
+    "Brand",
+    "brand"
+  ],
   "allowed_actions": [
     "INCREASE_25",
     "INCREASE_20",
@@ -69,10 +77,12 @@
       "default": "INCREASE_10"
     },
     "scene_4_today_neutral_3d_pass": {
-      "default": "INCREASE_10"
+      "default": "NO_CHANGE",
+      "aggressive": "INCREASE_10"
     },
     "scene_5_today_below_3d_pass": {
-      "default": "DECREASE_10"
+      "default": "NO_CHANGE",
+      "conservative": "DECREASE_10"
     },
     "scene_6_today_neutral_3d_neutral": {
       "default": "NO_CHANGE"
@@ -114,5 +124,8 @@
     "max_same_direction_days": 3,
     "cooldown_days_after_streak": 2,
     "learning_max_adjustment_pct": 10
-  }
+  },
+  "exclude_campaign_keywords": [
+    "tofu"
+  ]
 }
