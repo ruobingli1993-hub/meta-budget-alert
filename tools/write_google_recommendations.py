@@ -16,7 +16,8 @@ from decimal import Decimal
 import requests
 
 BASE_TOKEN = os.environ.get("FEISHU_BASE_TOKEN", "TivqbYjK9a2DRbsfVs7cdlo9nJg")
-TABLE_ID = os.environ.get("FEISHU_TABLE_ID", "tblfNw0JE6uL4D1d")
+# Google 单独一张表「调价审批-google」；不用 FEISHU_TABLE_ID（那是指向 Meta 表的环境变量）
+TABLE_ID = os.environ.get("FEISHU_TABLE_GOOGLE_ID", "tblZixay57tfk25f")
 USER_OPEN_ID = "ou_2bdd5af9ba3b849a38bb372535d6708f"
 
 INCREASE_ACTIONS = {"INCREASE_10", "INCREASE_15", "INCREASE_20", "INCREASE_25", "INCREASE_5"}
@@ -214,7 +215,7 @@ def write_google_recommendations(recommendations: list, run_id: str) -> int:
         fields = {
             "建议ID": f"SHD-G{'M' if is_mai else ''}-{run_id[-8:]}-{campaign_id[-6:]}",
             "实体名称": getattr(rec, "campaign_name", "") or "",
-            "Meta对象ID": campaign_id,
+            "Google对象ID": campaign_id,
             "当前预算": current_budget,
             "建议预算": new_budget,
             "审批状态": approval_status,
