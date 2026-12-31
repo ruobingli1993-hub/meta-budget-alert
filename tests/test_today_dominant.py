@@ -21,14 +21,14 @@ def window(spend: str, purchase: str, value: str, atc: str = "0", checkout: str 
 CONFIG = rules.load_config()
 
 
-def evaluate(today: rules.MetricWindow, last_3d: rules.MetricWindow, avg_7d: rules.MetricWindow | None = None, history=None, budget: str = "100", rtg: bool = False, ctx: list | None = None):
+def evaluate(today: rules.MetricWindow, last_3d: rules.MetricWindow, avg_7d: rules.MetricWindow | None = None, history=None, budget: str = "100", rtg: bool = False, ctx: list | None = None, mode: str = "normal"):
     return rules.evaluate_entity(
         entity_id="e1",
         entity_name="Jelenew-Test",
         entity_level="Campaign",
         budget_model="CBO",
         rtg=rtg,
-        account_mode="normal",
+        account_mode=mode,
         last_3d=last_3d,
         today=today,
         avg_7d=avg_7d,
@@ -62,11 +62,18 @@ class TodayDominantRulesTest(unittest.TestCase):
         self.assertEqual(out["proposed_action"], "INCREASE_10")
         self.assertEqual(Decimal(str(out["proposed_new_budget"])), Decimal("110.00"))
 
-    def test_today_below_but_3d_pass_now_decreases(self) -> None:
-        # 当天 ROI 1.0，3天 ROI 2.4 → 场景5，旧规则 normal 不动，现应 -10%
+    def test_today_below_but_3d_pass_holds_in_normal(self) -> None:
+        # 当天 ROI 1.0、3天 ROI 2.4 → 场景5：normal 模式 hold，只有保守模式才 -10%
         today = window("300", "5", "300")
         last_3d = window("600", "20", "1440")
         out = evaluate(today, last_3d)
+        self.assertEqual(out["proposed_action"], "NO_CHANGE")
+
+    def test_today_below_but_3d_pass_decreases_in_conservative(self) -> None:
+        # 场景5 仅保守模式 -10%
+        today = window("300", "5", "300")
+        last_3d = window("600", "20", "1440")
+        out = evaluate(today, last_3d, mode="conservative")
         self.assertEqual(out["proposed_action"], "DECREASE_10")
 
     def test_zero_conversion_with_good_atc_probes_10(self) -> None:
