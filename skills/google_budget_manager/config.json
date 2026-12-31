@@ -1,0 +1,94 @@
+{
+  "rule_version": "google_budget_manager_v1",
+  "mode": "shadow",
+  "description": "Google 调价规则：与 Meta 同构（当天主导 + 场景表 + 模式只调档位），并叠加延迟回归系数动态折算各窗口门槛。影子阶段只出建议、写审批表，不写账户。",
+  "accounts": {
+    "8385977843": {"name": "jelenew-Q&M", "role": "performance"},
+    "5188331105": {"name": "Jelenew Cycling-1", "role": "spend_only"}
+  },
+  "spend_only_accounts": ["5188331105"],
+  "target_roas_nonbrand": 1.2,
+  "target_roas_brand": 6.0,
+  "regression": {
+    "enabled": true,
+    "source_table": "tblpTQJfTThfcrPe",
+    "lookback_days": 7,
+    "min_samples": 2,
+    "cache_max_age_days": 3,
+    "note": "门槛 = 7天目标 × 读数(Dn)/读数(D7)。读数为「延迟系数看板」最近 7 个日期的中位数；当天系数通常 0.7~0.9，旧版写死 1/1.44=0.694。"
+  },
+  "delay_factor_3": 1.3,
+  "delay_factor_7": 1.44,
+  "delay_factor_14": 1.6,
+  "window_factor_note": "仅在回归缓存缺失/过旧时回退到静态系数（当天 1/1.44、3天 1.3/1.44、7天 1、14天 1.6/1.44）。",
+  "scope_types": {
+    "nonbrand": ["SEARCH", "SHOPPING", "PERFORMANCE_MAX"],
+    "brand": ["SEARCH"],
+    "excluded": ["DEMAND_GEN", "VIDEO", "DISPLAY"],
+    "excluded_note": "上层/中层广告一期不纳入 ROI 调价规则，也不计入整体 ROAS 汇总与 cap。"
+  },
+  "brand_adjustable": true,
+  "brand_adjustable_note": "品牌·SEARCH 参与调价，目标 ROAS 用 6.0。",
+  "own_label_names": ["jelenew"],
+  "own_label_note": "未带 mai 标签且未打 jelenew 标签的 campaign 视为他人直管，NO_CHANGE 不进表。",
+  "mai": {
+    "label_keywords": ["mai"],
+    "emails": ["@mai.co"],
+    "lookback_hours": 24,
+    "tolerance_pp": 5.0,
+    "note": "带 mai / mai-* 标签的 campaign 由 MAI 用 API 自调预算；我方只出建议做 change_event 对照，审批状态=仅核对，不需要用户点同意。"
+  },
+  "today_dominant": {
+    "account_mode_primary": "all_accounts_today",
+    "account_mode_min_today_spend": 50,
+    "aggressive_above_pct": 1.2,
+    "conservative_below_pct": 0.8
+  },
+  "increase_ladders": {
+    "aggressive": [[1.5, 25], [1.3, 20], [1.15, 15], [1.0, 10]],
+    "normal": [[1.5, 20], [1.3, 15], [1.15, 10], [1.0, 10]],
+    "conservative": [[1.0, 10]]
+  },
+  "scene2_action": "INCREASE_15",
+  "scene4_actions": {"default": "INCREASE_5", "aggressive": "INCREASE_10", "conservative": "NO_CHANGE"},
+  "scene5_actions": {"default": "NO_CHANGE", "conservative": "DECREASE_10"},
+  "scene_note": "场景按当天优先分层（与 Meta 同构，3 天窗口换成 Google 的 7 天主目标）：1 当天+7天双达标；2 当天达标7天弱→+15；3 当天一般7天好→+10；4 当天一般7天弱→+5/+10/不动；5 当天偏弱7天好→不动（保守档-10）；6 双弱→-15；7 当天极差7天好→不动；8 双差→-15，7天<0.8×→-25。",
+  "d14_gate_note": "14 天 <0.95× 门槛时放量封顶 +10%；<0.85× 完全不放大；控量时若 14 天 ≥1.0× 则降一档（长期好、近期回落先 hold）。",
+  "adjust_budget": true,
+  "adjust_target_roas": true,
+  "target_roas_eligible_bidding": [],
+  "budget_cap_usd": 3500,
+  "budget_cap_scope": "account_total",
+  "budget_cap_note": "3500 为两账户当前预算合计上限；到顶后所有 INCREASE 改 NO_CHANGE，只拦加、不拦减。",
+  "budget_floor_usd": 80,
+  "budget_floor_scope": "per_campaign",
+  "sample_protection": {
+    "last_3d_spend_min": 240
+  },
+  "cooldown": {
+    "max_adjustments_per_day": 2,
+    "max_daily_change_pct": 0.3,
+    "max_same_direction_days": 3,
+    "cooldown_days_after_streak": 2,
+    "learning_max_adjustment_pct": 10
+  },
+  "allowed_actions": [
+    "INCREASE_25",
+    "INCREASE_20",
+    "INCREASE_15",
+    "INCREASE_10",
+    "INCREASE_5",
+    "DECREASE_25",
+    "DECREASE_20",
+    "DECREASE_15",
+    "DECREASE_10",
+    "NO_CHANGE",
+    "DATA_INSUFFICIENT",
+    "DATA_ERROR",
+    "MANUAL_REVIEW",
+    "COOLDOWN"
+  ],
+  "approval_source_label": "Google",
+  "approval_status_mai": "仅核对",
+  "execution_retry": false
+}
