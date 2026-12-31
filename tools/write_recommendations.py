@@ -108,7 +108,7 @@ def _expire_stale_pending(base_token, table_id, headers, now_ms):
     return done
 
 
-def write_recommendations_to_bitable(recommendations, run_id, card_text: str | None = None):
+def write_recommendations_to_bitable(recommendations, run_id):
     base_token = os.environ.get("FEISHU_BASE_TOKEN", "TivqbYjK9a2DRbsfVs7cdlo9nJg")
     table_id = os.environ.get("FEISHU_TABLE_ID", "tblfNw0JE6uL4D1d")
     token = get_tenant_token()
@@ -252,7 +252,7 @@ def write_recommendations_to_bitable(recommendations, run_id, card_text: str | N
     # 需要临时静音私聊时设 FEISHU_SCAN_CARD=off
     if os.getenv("FEISHU_SCAN_CARD", "on").strip().lower() not in {"off", "0", "false", "no"}:
         try:
-            send_approval_notification(recommendations, written, run_id, card_text=card_text, table_id=table_id)
+            send_approval_notification(recommendations, written, run_id, table_id=table_id)
         except Exception as e:
             print(f"Notification failed (ignored): {e}")
     else:
@@ -261,7 +261,7 @@ def write_recommendations_to_bitable(recommendations, run_id, card_text: str | N
     return written
 
 
-def send_approval_notification(recommendations, written_count: int, run_id: str, card_text: str | None = None, table_id: str | None = None):
+def send_approval_notification(recommendations, written_count: int, run_id: str, table_id: str | None = None):
     """扫描完成后，把「本轮待审批」推送到应用私聊（调价审批通道）"""
     app_id = os.environ["FEISHU_APP_ID"]
     app_secret = os.environ["FEISHU_APP_SECRET"]
@@ -425,19 +425,40 @@ def send_approval_notification(recommendations, written_count: int, run_id: str,
     d3_status = _status(sum_3d_spend, sum_3d_value, target_roas)
 
     pending_total = increase_count + decrease_count
-    if card_text:
-        message_content = card_text
+
+    # 审批清单：按涉及金额变动排序，只挑前 3 条（群里已有完整数据摘要，这里只承载"要你拍板的东西"）
+    pending_items: list[tuple[float, str]] = []
+    for rec in recommendations:
+        action = getattr(rec, "proposed_action", "") or ""
+        if not (action.startswith("INCREASE") or action.startswith("DECREASE") or action == "ROLLBACK"):
+            continue
+        try:
+            cb = float(getattr(rec, "current_budget", 0) or 0)
+            nb = float(getattr(rec, "proposed_new_budget", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        acct = ACCOUNT_MAP.get(getattr(rec, "account_id", "") or "") or getattr(rec, "account_name", "") or ""
+        entity = getattr(rec, "campaign_name", "") or getattr(rec, "adset_name", "") or getattr(rec, "entity_name", "")
+        pct = getattr(rec, "adjustment_percentage", "")
+        try:
+            pct_txt = f"{float(pct):+.0f}%"
+        except (TypeError, ValueError):
+            pct_txt = f"{pct}%"
+        pending_items.append((abs(nb - cb), f"- {acct} · {entity}：${cb:.0f} → ${nb:.0f}（{pct_txt}）"))
+    pending_items.sort(key=lambda x: x[0], reverse=True)
+
+    if pending_total == 0:
+        message_content = (
+            "**本轮没有需要审批的调价建议**\n"
+            f"（不动/异常 {no_change_count} 条）\n\n"
+            "数据摘要与账户表现看 Google& Meta Bot 群。"
+        )
     else:
         message_content = (
-            f"**本次扫描结果**\n"
-            f"放量 {increase_count} 条 | 控量 {decrease_count} 条 | 不变 {no_change_count} 条\n\n"
-            f"**整体表现**\n"
-            f"- 当日：花费 ${sum_today_spend:.0f} | 购买 {sum_today_purchase} 单 | ROAS {today_roas_txt} | {today_status}（目标 {target_roas:.2f}）\n"
-            f"- 近3天：花费 ${sum_3d_spend:.0f} | 购买 {sum_3d_purchase} 单 | ROAS {d3_roas_txt} | {d3_status}（目标 {target_roas:.2f} = 老客 {rules['target_roas_rtg']:.2f}×{rtg_share:.0%} + 新客 {rules['target_roas_non_rtg']:.2f}×{1 - rtg_share:.0%}）\n\n"
-            f"**分账户**\n"
-            + ("\n".join(acct_lines) if acct_lines else "暂无账户数据")
-            + f"\n\n**预算概况**\n"
-            f"当前总预算 ${total_current_budget:.0f} → 建议总预算 ${total_new_budget:.0f}（{budget_change_pct:+.1f}%）；总预算cap ${total_budget_cap:.0f}"
+            f"**本轮待审批 {pending_total} 条**（放量 {increase_count} / 控量 {decrease_count} / 不动 {no_change_count}）\n\n"
+            "**最该先看（按金额变动排序）**\n"
+            + "\n".join(line for _, line in pending_items[:3])
+            + "\n\n点下面按钮进「调价审批」，把状态改成已同意就会触发执行；不想动就改成已拒绝。"
         )
 
     approve_url = (
