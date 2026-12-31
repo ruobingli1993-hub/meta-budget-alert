@@ -447,18 +447,30 @@ def send_approval_notification(recommendations, written_count: int, run_id: str,
         pending_items.append((abs(nb - cb), f"- {acct} · {entity}：${cb:.0f} → ${nb:.0f}（{pct_txt}）"))
     pending_items.sort(key=lambda x: x[0], reverse=True)
 
+    # 数据段：审批时要能直接对着实时表现看（整体 + 分账户 + 预算概况），沿用之前的格式
+    data_block = (
+        f"**整体表现**\n"
+        f"- 当日：花费 ${sum_today_spend:.0f} | 购买 {sum_today_purchase} 单 | ROAS {today_roas_txt} | {today_status}（目标 {target_roas:.2f}）\n"
+        f"- 近3天：花费 ${sum_3d_spend:.0f} | 购买 {sum_3d_purchase} 单 | ROAS {d3_roas_txt} | {d3_status}"
+        f"（目标 {target_roas:.2f} = 老客 {rules['target_roas_rtg']:.2f}×{rtg_share:.0%} + 新客 {rules['target_roas_non_rtg']:.2f}×{1 - rtg_share:.0%}）\n\n"
+        f"**分账户**\n"
+        + ("\n".join(acct_lines) if acct_lines else "暂无账户数据")
+        + f"\n\n**预算概况**\n"
+        f"当前总预算 ${total_current_budget:.0f} → 建议总预算 ${total_new_budget:.0f}（{budget_change_pct:+.1f}%）；总预算cap ${total_budget_cap:.0f}"
+    )
+
     if pending_total == 0:
         message_content = (
-            "**本轮没有需要审批的调价建议**\n"
-            f"（不动/异常 {no_change_count} 条）\n\n"
-            "数据摘要与账户表现看 Google& Meta Bot 群。"
+            f"**本轮没有需要审批的调价建议**（不动/异常 {no_change_count} 条）\n\n" + data_block
         )
     else:
         message_content = (
             f"**本轮待审批 {pending_total} 条**（放量 {increase_count} / 控量 {decrease_count} / 不动 {no_change_count}）\n\n"
             "**最该先看（按金额变动排序）**\n"
             + "\n".join(line for _, line in pending_items[:3])
-            + "\n\n点下面按钮进「调价审批」，把状态改成已同意就会触发执行；不想动就改成已拒绝。"
+            + "\n\n"
+            + data_block
+            + "\n\n点下面按钮进「调价审批」，改成已同意就触发执行；不想动就改成已拒绝。"
         )
 
     approve_url = (
