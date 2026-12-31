@@ -24,7 +24,8 @@ def w(spend, value):
     return WindowMetrics(spend=Decimal(str(spend)), conversions=Decimal("1"), conversion_value=Decimal(str(value)))
 
 
-def mk(today, d3, d7, d14, target="1.2", is_brand=False, within=True, budget="500", labels=("jelenew",), is_mai=False):
+def mk(today, d3, d7, d14, target="1.2", is_brand=False, within=True, budget="500", labels=("jelenew",), is_mai=False,
+       atc_latest=None, atc_base=None):
     return CampaignMetrics(
         account_id="8385977843",
         account_name="jelenew-Q&M",
@@ -43,6 +44,9 @@ def mk(today, d3, d7, d14, target="1.2", is_brand=False, within=True, budget="50
         d7=d7,
         d14=d14,
         is_mai=is_mai,
+        atc_rate_latest=Decimal(str(atc_latest)) if atc_latest is not None else None,
+        atc_rate_base=Decimal(str(atc_base)) if atc_base is not None else None,
+        atc_scope="campaign" if atc_latest is not None else "none",
     )
 
 
@@ -72,6 +76,12 @@ cases = [
     ("today_severe_supported", mk(w(50, 20), w(300, 360), w(700, 980), w(1400, 1960)), "NO_CHANGE"),
     ("floor_rebound", mk(w(50, 25), w(300, 210), w(700, 350), w(1400, 700), budget="20"), "NO_CHANGE"),
     ("third_party", mk(w(100, 130), w(300, 420), w(700, 1330), w(1400, 2800), labels=()), "NO_CHANGE"),
+    # 实体加购率没走弱（1.2×）→ 本该 -25 的改成 hold
+    ("atc_hold", mk(w(50, 25), w(300, 210), w(700, 350), w(1400, 700), atc_latest="0.012", atc_base="0.010"), "NO_CHANGE"),
+    # 加购率同步走弱（0.5×）→ 按原幅度继续减
+    ("atc_weak_keep_cut", mk(w(50, 25), w(300, 210), w(700, 350), w(1400, 700), atc_latest="0.005", atc_base="0.010"), "DECREASE_25"),
+    # 加购率轻度走弱（0.85×）→ 控量减轻一档
+    ("atc_soft", mk(w(50, 25), w(300, 210), w(700, 350), w(1400, 700), atc_latest="0.0085", atc_base="0.010"), "DECREASE_20"),
     # MAI 标签（无 jelenew）也参与判断
     ("mai_branch", mk(w(100, 130), w(300, 420), w(700, 1330), w(1400, 2800), labels=("mai",), is_mai=True), "INCREASE_20"),
 ]
