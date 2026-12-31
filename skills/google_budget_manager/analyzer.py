@@ -49,7 +49,8 @@ def _aggregate_account(client, customer_id: str, today: date, start: date) -> di
           segments.date,
           metrics.cost_micros,
           metrics.conversions,
-          metrics.conversions_value
+          metrics.conversions_value,
+          metrics.clicks
         FROM campaign
         WHERE segments.date BETWEEN '{start.isoformat()}' AND '{today.isoformat()}'
         ORDER BY campaign.id, segments.date
@@ -74,8 +75,69 @@ def _aggregate_account(client, customer_id: str, today: date, start: date) -> di
                     "days": {},
                 },
             )
-            entry["days"][day] = WindowMetrics(spend=spend, conversions=conv, conversion_value=value)
+            entry["days"][day] = WindowMetrics(
+                spend=spend, conversions=conv, conversion_value=value, clicks=to_decimal(row.metrics.clicks)
+            )
     return agg
+
+
+def _atc_by_campaign(client, customer_id: str, today: date, start: date, action_ids: tuple[str, ...]) -> dict:
+    """按 campaign×日期 取 GA4 加购次数（segments.conversion_action 不能与 clicks 同查）。"""
+    if not action_ids:
+        return {}
+    ga_service = client.get_service("GoogleAdsService")
+    in_list = ",".join(f"'customers/{customer_id}/conversionActions/{a}'" for a in action_ids)
+    query = f"""
+        SELECT campaign.id, segments.date, segments.conversion_action, metrics.conversions
+        FROM campaign
+        WHERE segments.date BETWEEN '{start.isoformat()}' AND '{today.isoformat()}'
+          AND segments.conversion_action IN ({in_list})
+    """
+    out: dict = {}
+    try:
+        for batch in ga_service.search_stream(customer_id=customer_id, query=query):
+            for row in batch.results:
+                key = (str(row.campaign.id), str(row.segments.date))
+                out[key] = out.get(key, Decimal("0")) + to_decimal(row.metrics.conversions)
+    except Exception as e:
+        print(f"Warning: 加购取数失败（{customer_id}，不影响判定）: {str(e)[:120]}")
+    return out
+
+
+def _atc_block_rates(daily: dict, today: date, min_events: int = 5) -> tuple:
+    """daily: {date_str: (atc, clicks)}。用最近有加购数据的 3 天 vs 之前 3 天比加购率。"""
+    dates = [(today - timedelta(days=i)).isoformat() for i in range(1, 8)]
+    latest = next((d for d in dates if daily.get(d, (Decimal("0"), Decimal("0")))[0] > 0), None)
+    if latest is None:
+        return None, None
+    idx = dates.index(latest)
+    recent = dates[idx: idx + 3]
+    prior = dates[idx + 3: idx + 6]
+    ra = sum((daily.get(d, (Decimal("0"), Decimal("0")))[0] for d in recent), Decimal("0"))
+    rc = sum((daily.get(d, (Decimal("0"), Decimal("0")))[1] for d in recent), Decimal("0"))
+    pa = sum((daily.get(d, (Decimal("0"), Decimal("0")))[0] for d in prior), Decimal("0"))
+    pc = sum((daily.get(d, (Decimal("0"), Decimal("0")))[1] for d in prior), Decimal("0"))
+    if ra < min_events or pa < min_events or rc <= 0 or pc <= 0:
+        return None, None
+    return ra / rc, pa / pc
+
+
+def _campaign_atc(entry: dict, atc_map: dict, cid: str, today: date) -> tuple:
+    daily = {}
+    for d in (today - timedelta(days=i) for i in range(1, 8)):
+        ds = d.isoformat()
+        daily[ds] = (atc_map.get((cid, ds), Decimal("0")), entry["days"].get(ds, WindowMetrics()).clicks)
+    return _atc_block_rates(daily, today)
+
+
+def _account_atc(agg: dict, atc_map: dict, today: date) -> tuple:
+    daily = {}
+    for d in (today - timedelta(days=i) for i in range(1, 8)):
+        ds = d.isoformat()
+        atc = sum((atc_map.get((cid, ds), Decimal("0")) for cid in agg), Decimal("0"))
+        clicks = sum((agg[cid]["days"].get(ds, WindowMetrics()).clicks for cid in agg), Decimal("0"))
+        daily[ds] = (atc, clicks)
+    return _atc_block_rates(daily, today, min_events=10)
 
 
 def _campaign_labels(client, customer_id: str) -> dict[str, list[str]]:
@@ -206,6 +268,9 @@ def run_google_shadow(config: dict[str, Any] | None = None, refresh_factors: boo
         account_name = GOOGLE_ACCOUNT_NAMES.get(account_id, account_id)
         agg = _aggregate_account(client, account_id, today, start)
         labels_map = _campaign_labels(client, account_id)
+        atc_ids = tuple(str(x) for x in cfg.get("atc_action_ids", []))
+        atc_map = _atc_by_campaign(client, account_id, today, start, atc_ids)
+        acct_atc_latest, acct_atc_base = _account_atc(agg, atc_map, today)
 
         for cid, entry in agg.items():
             days = entry["days"]
@@ -219,6 +284,7 @@ def run_google_shadow(config: dict[str, Any] | None = None, refresh_factors: boo
             current_budget = micros_to_dollars(budget_micros) if budget_micros else None
             labels = tuple(labels_map.get(cid, []))
 
+            camp_atc_latest, camp_atc_base = _campaign_atc(entry, atc_map, cid, today)
             collected.append(
                 CampaignMetrics(
                     account_id=account_id,
@@ -238,6 +304,11 @@ def run_google_shadow(config: dict[str, Any] | None = None, refresh_factors: boo
                     d7=d7_m,
                     d14=d14_m,
                     is_mai=mai_mod.is_mai(labels, cfg),
+                    atc_rate_latest=camp_atc_latest,
+                    atc_rate_base=camp_atc_base,
+                    atc_scope="campaign" if camp_atc_latest is not None else "none",
+                    atc_ref_latest=acct_atc_latest,
+                    atc_ref_base=acct_atc_base,
                 )
             )
 
