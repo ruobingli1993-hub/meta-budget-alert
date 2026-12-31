@@ -1,4 +1,4 @@
-"""Google 规则单测：场景表（当天优先）、回归系数门槛、14 天闸门、MAI 闸门、地板保护。"""
+"""Google 规则单测：当天主导 + 3/7 天各一票、回归系数门槛单调、14 天闸门、样本薄封顶、MAI 闸门。"""
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -6,15 +6,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from skills.google_budget_manager import rules
+from skills.google_budget_manager import regression, rules
 from skills.google_budget_manager.models import CampaignMetrics, WindowMetrics
 
 cfg = rules.load_config()
 
-# 用真实看板算出的系数（2026-12-31 刷新）：当天 0.856 / 3天 0.848 / 7天 1 / 14天 1.247
+# 2026-12-31 刷新：读数单调化后 D1=D3=0.835 / D7=0.975 / D14=1.216
 FACTORS = {
     "today": Decimal("0.8564"),
-    "d3": Decimal("0.8482"),
+    "d3": Decimal("0.8564"),
     "d7": Decimal("1"),
     "d14": Decimal("1.2472"),
 }
@@ -46,32 +46,35 @@ def mk(today, d3, d7, d14, target="1.2", is_brand=False, within=True, budget="50
     )
 
 
-cases = []
-
-# 1 三窗口 + 14 天全达标、7 天 1.58× → 场景1 放量（normal 档 1.5× 给 +20）
-cases.append(("scene1_strong", mk(w(100, 130), w(300, 420), w(700, 1330), w(1400, 2800)), "INCREASE_20"))
-# 2 当天/7天/14天同时崩 → 场景8 深度控量 -25
-cases.append(("scene8_weak", mk(w(50, 25), w(300, 210), w(700, 350), w(1400, 700)), "DECREASE_25"))
-# 3 样本不足（3天花费 100 < 240）且 7 天不达标 → DATA_INSUFFICIENT
-cases.append(("sample_insufficient", mk(w(50, 60), w(100, 80), w(300, 300), w(600, 600)), "DATA_INSUFFICIENT"))
-# 3b 样本薄但 7/3 双达标 → +10
-cases.append(("sample_thin_increase", mk(w(50, 60), w(100, 120), w(300, 360), w(600, 720)), "INCREASE_10"))
-# 4 品牌线放开：四窗口等效达标（14 天读数高，门槛也高）→ 场景1 +10
-cases.append(("brand_scene1", mk(w(50, 300), w(300, 1800), w(700, 4200), w(1400, 11000), is_brand=True, target="6.0"), "INCREASE_10"))
-# 5 口径外
-cases.append(("out_of_scope", mk(w(50, 60), w(300, 360), w(700, 840), w(1400, 1680), within=False), "NO_CHANGE"))
-# 6 当天达标、7 天偏弱、14 天仍在线 → 场景2 +15（当天占主导）
-cases.append(("scene2_today_pass_7d_weak", mk(w(50, 60), w(300, 300), w(700, 700), w(1400, 2000)), "INCREASE_15"))
-# 7 当天一般（0.9× 门槛）、7 天好、14 天略低 → 场景3 +10（14 天封顶）
-cases.append(("scene3_neutral_7d_pass", mk(w(50, 46.2), w(300, 360), w(700, 980), w(1400, 1960)), "INCREASE_10"))
-# 8 当天偏弱、7 天好 → 场景5 不动（符合"当天没转化但长期好 hold"）
-cases.append(("scene5_weak_7d_pass", mk(w(50, 35), w(300, 360), w(700, 980), w(1400, 1960)), "NO_CHANGE"))
-# 9 预算已近地板，控量托底 → 不动
-cases.append(("floor_rebound", mk(w(50, 25), w(300, 210), w(700, 350), w(1400, 700), budget="75"), "NO_CHANGE"))
-# 10 无自有标签且非 MAI → 不动（不进表）
-cases.append(("third_party", mk(w(100, 130), w(300, 420), w(700, 1330), w(1400, 2800), labels=()), "NO_CHANGE"))
-# 11 MAI 标签（无 jelenew）→ 仍参与判断
-cases.append(("mai_branch", mk(w(100, 130), w(300, 420), w(700, 1330), w(1400, 2800), labels=("mai",), is_mai=True), "INCREASE_20"))
+cases = [
+    # 当天 + 3/7 天全达标、7 天 1.58× → 按 7 天倍数 +20
+    ("today_pass_support2", mk(w(100, 130), w(300, 420), w(700, 1330), w(1400, 2800)), "INCREASE_20"),
+    # 全崩、7 天只有 0.42× → -25
+    ("severe_all", mk(w(50, 25), w(300, 210), w(700, 350), w(1400, 700)), "DECREASE_25"),
+    # 样本薄（3 天 $100）但全达标 → 放量封顶 +10（不再判数据不足）
+    ("thin_cap", mk(w(100, 130), w(100, 140), w(700, 1330), w(1400, 2800)), "INCREASE_10"),
+    # 品牌线放开：四窗口等效达标 → +10
+    ("brand_equal", mk(w(50, 300), w(300, 1800), w(700, 4200), w(1400, 11000), is_brand=True, target="6.0"), "INCREASE_10"),
+    ("out_of_scope", mk(w(50, 60), w(300, 360), w(700, 840), w(1400, 1680), within=False), "NO_CHANGE"),
+    # 当天达标、3 天转弱但 7 天达标 → +15（怕趋势转坏，比双达标降一档）
+    ("today_pass_7d_only", mk(w(50, 60), w(300, 300), w(700, 917), w(1400, 2100)), "INCREASE_15"),
+    # 当天达标、3 天达标、7 天弱（延迟还没回来）→ +10
+    ("today_pass_3d_only", mk(w(50, 60), w(300, 360), w(700, 560), w(1400, 2100)), "INCREASE_10"),
+    # 当天一般（0.9× 门槛）+ 双票 → +10
+    ("today_neutral_support2", mk(w(50, 46.2), w(300, 360), w(700, 980), w(1400, 1960)), "INCREASE_10"),
+    # 当天一般 + 仅一票 → +5
+    ("today_neutral_support1", mk(w(50, 46.2), w(300, 360), w(700, 630), w(1400, 2300)), "INCREASE_5"),
+    # 当天偏弱但 3/7 天达标 → hold 不动
+    ("today_weak_supported", mk(w(50, 35), w(300, 360), w(700, 980), w(1400, 1960)), "NO_CHANGE"),
+    # 当天偏弱、3/7 都弱 → -10，14 天也差 → 加深到 -15
+    ("today_weak_no_support", mk(w(50, 35), w(300, 240), w(700, 630), w(1400, 1300)), "DECREASE_15"),
+    # 当天极差但 3/7 天达标 → hold
+    ("today_severe_supported", mk(w(50, 20), w(300, 360), w(700, 980), w(1400, 1960)), "NO_CHANGE"),
+    ("floor_rebound", mk(w(50, 25), w(300, 210), w(700, 350), w(1400, 700), budget="20"), "NO_CHANGE"),
+    ("third_party", mk(w(100, 130), w(300, 420), w(700, 1330), w(1400, 2800), labels=()), "NO_CHANGE"),
+    # MAI 标签（无 jelenew）也参与判断
+    ("mai_branch", mk(w(100, 130), w(300, 420), w(700, 1330), w(1400, 2800), labels=("mai",), is_mai=True), "INCREASE_20"),
+]
 
 ok = True
 for label, m, expected in cases:
@@ -81,12 +84,20 @@ for label, m, expected in cases:
         ok = False
     print(f"[{status}] {label}: {d['action']} (expected {expected}) | {d['reason']}")
 
-# 回归系数：公式与回退
-from skills.google_budget_manager import regression
-
-f = regression.factors_from_readings({"today": 0.8, "d3": 0.9, "d7": 1.0, "d14": 1.2})
-assert f["today"] == 0.8 and f["d14"] == 1.2, f
-print("[PASS] regression_factors_formula")
+# 回归系数：公式 + 单调化（D1 读数不得高于 D3）
+f = regression.factors_from_readings({"today": 0.9, "d3": 0.8, "d7": 1.0, "d14": 1.2})
+assert f["today"] == 0.9 and f["d14"] == 1.2, f
+rows = [
+    {"fields": {"延迟天数": "当天(D1)", "2026-12-29 读数": 0.9, "2026-12-29 样本数": 3}},
+    {"fields": {"延迟天数": "D3", "2026-12-29 读数": 0.8, "2026-12-29 样本数": 3}},
+    {"fields": {"延迟天数": "D7", "2026-12-29 读数": 0.95, "2026-12-29 样本数": 3}},
+    {"fields": {"延迟天数": "D14", "2026-12-29 读数": 1.2, "2026-12-29 样本数": 3}},
+]
+calc = regression.compute_readings(rows)
+assert calc["readings"]["d3"] >= calc["readings"]["today"], calc
+fac = regression.factors_from_readings(calc["readings"])
+assert fac["today"] <= fac["d3"] <= fac["d7"] <= fac["d14"], fac
+print("[PASS] regression_factors_monotone", calc["readings"], fac)
 
 print("\nALL PASS" if ok else "\nHAS FAILURE")
 sys.exit(0 if ok else 1)
