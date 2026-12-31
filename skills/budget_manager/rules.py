@@ -156,38 +156,57 @@ def account_mode_from_roas(
     all_today_roas: Decimal | None = None,
     all_today_clicks: Decimal | None = None,
 ) -> tuple[str, str]:
-    """账户模式判定：先按时间加权（当天为主），再按空间加权（全账户 vs 本账户）。
+    """账户模式判定：以全账户今日实时ROAS为主，今日样本不足时才回落到时间／空间加权。
 
     返回 (mode, 判定说明)。
     """
-    self_judge, self_txt = _time_blended_roas(self_3d_roas, self_today_roas, self_today_clicks, config)
-    if self_judge is None:
-        return "normal", "本账户3天ROAS不可用，按正常模式"
+    td_cfg = config.get("today_dominant") or {}
+    min_clicks = Decimal(str(td_cfg.get("account_mode_min_today_clicks", 30)))
+    primary = str(td_cfg.get("account_mode_primary", "all_accounts_today"))
+    all_clicks = all_today_clicks if all_today_clicks is not None else Decimal("0")
 
-    weights = (config.get("today_dominant") or {}).get("account_mode_scope_weights") or {}
-    w_all = Decimal(str(weights.get("all_accounts", 0)))
-    w_self = Decimal(str(weights.get("self", 1)))
-    judge = self_judge
-    scope_txt = ""
-    if w_all > 0 and all_3d_roas is not None:
-        all_judge, all_txt = _time_blended_roas(all_3d_roas, all_today_roas, all_today_clicks, config)
-        if all_judge is not None:
-            judge = all_judge * w_all + self_judge * w_self
-            scope_txt = f"；全账户加权 {all_judge:.2f}（{all_txt}）×{w_all:.0%} + 本账户 {self_judge:.2f}×{w_self:.0%}"
+    if (
+        primary == "all_accounts_today"
+        and all_today_roas is not None
+        and all_today_roas > 0
+        and all_clicks >= min_clicks
+    ):
+        judge = all_today_roas
+        basis_txt = f"全账户今日ROAS {judge:.2f}（今日{all_clicks:.0f}clicks，按当天实时数据直接判）"
+    else:
+        self_judge, self_txt = _time_blended_roas(self_3d_roas, self_today_roas, self_today_clicks, config)
+        if self_judge is None:
+            return "normal", "本账户3天ROAS不可用，按正常模式"
+
+        weights = td_cfg.get("account_mode_scope_weights") or {}
+        w_all = Decimal(str(weights.get("all_accounts", 0)))
+        w_self = Decimal(str(weights.get("self", 1)))
+        judge = self_judge
+        scope_txt = ""
+        if w_all > 0 and all_3d_roas is not None:
+            all_judge, all_txt = _time_blended_roas(all_3d_roas, all_today_roas, all_today_clicks, config)
+            if all_judge is not None:
+                judge = all_judge * w_all + self_judge * w_self
+                scope_txt = f"；全账户加权 {all_judge:.2f}（{all_txt}）×{w_all:.0%} + 本账户 {self_judge:.2f}×{w_self:.0%}"
+        prefix = "全账户今日样本不足" if all_today_roas is not None else "未启用跨账户口径"
+        basis_txt = f"{prefix}，回落加权：本账户{self_txt}{scope_txt}"
 
     weighted_target = weighted_target_roas(config)
-    aggressive_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["aggressive_above_weighted_pct"]))
-    conservative_threshold = weighted_target * Decimal(str(config["auto_mode_thresholds"]["conservative_below_weighted_pct"]))
+    thresholds = config["auto_mode_thresholds"]
+    agg_pct = Decimal(str(thresholds.get("aggressive_above_pct", thresholds.get("aggressive_above_weighted_pct", 1.2))))
+    cons_pct = Decimal(str(thresholds.get("conservative_below_pct", thresholds.get("conservative_below_weighted_pct", 0.8))))
+    aggressive_threshold = weighted_target * agg_pct
+    conservative_threshold = weighted_target * cons_pct
     if judge >= aggressive_threshold:
         mode = "aggressive"
-        verdict = f"≥ 加权目标{weighted_target:.2f}×{config['auto_mode_thresholds']['aggressive_above_weighted_pct']:.1f}，判定放量模式"
+        verdict = f" ≥ 加权目标{weighted_target:.2f}×{agg_pct:.1f}（{aggressive_threshold:.2f}），判定放量模式"
     elif judge <= conservative_threshold:
         mode = "conservative"
-        verdict = f"≤ 加权目标{weighted_target:.2f}×{config['auto_mode_thresholds']['conservative_below_weighted_pct']:.1f}，判定保守模式"
+        verdict = f" ≤ 加权目标{weighted_target:.2f}×{cons_pct:.1f}（{conservative_threshold:.2f}），判定保守模式"
     else:
         mode = "normal"
-        verdict = f"在加权目标{weighted_target:.2f}区间内，判定正常模式"
-    return mode, f"本账户{self_txt}{scope_txt}，合计 {judge:.2f}{verdict}"
+        verdict = f" 落在加权目标{weighted_target:.2f}×{cons_pct:.1f}~×{agg_pct:.1f} 区间，判定正常模式"
+    return mode, f"{basis_txt}{verdict}"
 
 
 def determine_account_mode(
@@ -850,8 +869,20 @@ def evaluate_entity(
         elif action not in NO_WRITE_ACTIONS and current_budget is not None and current_budget >= Decimal("200"):
             reason_parts.append("学习期但预算≥$200，不限制幅度，按正常规则执行")
     
-    # 老客预算占比限制（加预算时检查）
-    max_rtg_ratio = config.get("max_rtg_budget_ratio", 0.3)
+    # 老客预算占比限制（加预算时检查）：ROI 远超目标时放宽一档，不掐掉明显赚钱的线
+    max_rtg_ratio = Decimal(str(config.get("max_rtg_budget_ratio", 0.3)))
+    relax_multiple = Decimal(str(config.get("max_rtg_ratio_relax_multiple", 0)))
+    relax_to = Decimal(str(config.get("max_rtg_ratio_relaxed", max_rtg_ratio)))
+    ratio_3d = last_3d.effective_roas
+    target_for_rtg = weighted_target_roas(config, rtg_budget_ratio if rtg_budget_ratio else None)
+    if (
+        relax_multiple > 0
+        and ratio_3d is not None
+        and target_for_rtg
+        and ratio_3d >= target_for_rtg * relax_multiple
+        and rtg_budget_ratio <= relax_to
+    ):
+        max_rtg_ratio = relax_to
     if rtg and action in INCREASE_ACTIONS and rtg_budget_ratio > max_rtg_ratio:
         action = "NO_CHANGE"
         reason_parts.append(f"老客预算占比已达{rtg_budget_ratio:.1%}，超过{max_rtg_ratio:.0%}上限，不再加预算")
