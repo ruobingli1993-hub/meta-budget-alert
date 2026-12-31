@@ -247,56 +247,21 @@ def preview() -> dict[str, Any]:
         for rec in recs:
             audit.append_log(config, {"run_id": run_id, "mode": "preview", "event": "SCAN_RESULT", **asdict(rec)})
 
-    # 自动模式判断：如果mode是"auto"，根据整体ROI自动判断
-    if config.get("mode", "normal") == "auto":
-        total_budget = Decimal("0")
-        rtg_total_budget = Decimal("0")
+    # 账户模式只在 analyze_account 里按「全账户今日ROI」算一次（rules.account_mode_from_roas），
+    # 结果写在每条建议的 account_regime 上；这里只做汇总打印，不再二次判定、也不再改写 config["mode"]，
+    # 避免同一轮扫描出现两套互相打架的模式定义。
+    if config.get("mode", "auto") == "auto" and recommendations:
+        mode_counter: dict[str, int] = {}
         for rec in recommendations:
-            try:
-                if rec.entity_level == "Campaign":
-                    if rec.current_budget != "N/A" and rec.current_budget is not None:
-                        total_budget += Decimal(str(rec.current_budget))
-                        if rec.rtg == "Yes":
-                            rtg_total_budget += Decimal(str(rec.current_budget))
-            except:
-                pass
-
-        # 口径：口径内所有 performance 账户的账户级数据合并（品牌线不计）
-        roas_3d = all_3d_window.effective_roas or Decimal("0")
-        roas_today = all_today_window.effective_roas or Decimal("0")
-
-        # 加权计算整体ROI目标：老客占比×老客目标 + 新客占比×新客目标
-        rtg_ratio = rtg_total_budget / total_budget if total_budget > 0 else Decimal("0.25")
-        # 加权目标统一走 rules.weighted_target_roas，这里把实际老客预算占比传进去
-        target_roas = rules.weighted_target_roas(config, rtg_ratio)
-        
-        threshold = Decimal(str(config.get("auto_mode_threshold", 0.25)))
-
-        # 当天表现占主导：当日有成交且点击样本够量时，用「当天×60% + 3天×40%」的加权ROI判模式
-        td_cfg = config.get("today_dominant") or {}
-        blend = Decimal(str(td_cfg.get("account_mode_blend", 0)))
-        min_today_clicks = Decimal(str(td_cfg.get("account_mode_min_today_clicks", 30)))
-        today_clicks = all_today_window.clicks
-        if blend > 0 and today_clicks >= min_today_clicks and roas_today > 0:
-            judge_roas = roas_3d * (1 - blend) + roas_today * blend
-            blend_note = f"；当日权重{blend:.0%}，加权ROI {judge_roas:.2f}（3天{roas_3d:.2f}／今天{roas_today:.2f}，今天{today_clicks:.0f}clicks）"
-        else:
-            judge_roas = roas_3d
-            blend_note = f"；3天ROI {roas_3d:.2f}、今天{roas_today:.2f}（今天{today_clicks:.0f}clicks不足{min_today_clicks:.0f}，按3天判模式）"
-
-        # 综合判断：当天为主，3天为辅
-        if judge_roas > target_roas * (1 + threshold):
-            auto_mode = "aggressive"
-            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f}{blend_note}，高于目标*{1+threshold:.2f}，自动切换为放量模式"
-        elif judge_roas < target_roas * (1 - threshold):
-            auto_mode = "conservative"
-            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f}{blend_note}，低于目标*{1-threshold:.2f}，自动切换为保守模式"
-        else:
-            auto_mode = "normal"
-            mode_reason = f"老客占比{rtg_ratio:.0%}，加权目标{target_roas:.2f}{blend_note}，在目标范围内，保持正常模式"
-        
-        print(f"Auto mode: {auto_mode} - {mode_reason}")
-        config["mode"] = auto_mode  # 写回config，供后续规则使用
+            mode_counter[rec.account_regime] = mode_counter.get(rec.account_regime, 0) + 1
+        all_3d_roas = all_3d_window.effective_roas
+        all_today_roas = all_today_window.effective_roas
+        print(
+            "Account modes (per-account, 全账户今日ROI口径) | "
+            f"全账户今日ROI={all_today_roas if all_today_roas is not None else 'N/A'} "
+            f"3天ROI={all_3d_roas if all_3d_roas is not None else 'N/A'} | "
+            + ", ".join(f"{k}×{v}" for k, v in sorted(mode_counter.items()))
+        )
 
     # 总预算上限检查：如果总预算达到cap，所有加预算的建议都改成NO_CHANGE
     budget_cap = Decimal(str(config.get("budget_cap_usd", 3500)))
