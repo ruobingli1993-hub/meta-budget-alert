@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
@@ -329,22 +330,27 @@ def preview() -> dict[str, Any]:
     feishu_message = build_feishu_daily_summary(load_preview(Path(config["preview_log_dir"]) / f"{run_id}.json"))
     errors: list[str] = []
     status = audit.overall_status(snapshot["recommendations"])
-    try:
-        FeishuWebhookClient().send_text(feishu_message)
-        print("Feishu preview sent...")
-    except Exception as exc:
-        # webhook发送失败不影响主流程，影子扫描本身已经完成
-        status = "SUCCESS"
-        errors.append(f"Feishu webhook failed (ignored): {exc}")
-        audit.append_log(config, {"run_id": run_id, "mode": "preview", "event": "FEISHU_WARNING", "error": str(exc)})
-        print(f"Warning: Feishu webhook send failed (ignored): {exc}")
+    # 通道分工：群 webhook 只发实时数据监控（日报/余额/漏斗告警），调价审批不发群，
+    # 避免同一条扫描既进群又进私聊。需要临时把摘要也发群时设 FEISHU_SCAN_GROUP_SUMMARY=on
+    if os.getenv("FEISHU_SCAN_GROUP_SUMMARY", "off").strip().lower() in {"on", "1", "true", "yes"}:
+        try:
+            FeishuWebhookClient().send_text(feishu_message)
+            print("Feishu preview sent...")
+        except Exception as exc:
+            # webhook发送失败不影响主流程，影子扫描本身已经完成
+            status = "SUCCESS"
+            errors.append(f"Feishu webhook failed (ignored): {exc}")
+            audit.append_log(config, {"run_id": run_id, "mode": "preview", "event": "FEISHU_WARNING", "error": str(exc)})
+            print(f"Warning: Feishu webhook send failed (ignored): {exc}")
+    else:
+        print("Group summary skipped (FEISHU_SCAN_GROUP_SUMMARY=off); 调价审批走应用私聊卡片")
 
-    # 写入飞书多维表格（审批表）
+    # 写入飞书多维表格（审批表）+ 应用私聊推待审批卡片
     try:
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
         from tools.write_recommendations import write_recommendations_to_bitable
-        written = write_recommendations_to_bitable(recommendations, run_id)
+        written = write_recommendations_to_bitable(recommendations, run_id, card_text=feishu_message)
         print(f"Written {written} recommendations to Feishu bitable...")
     except Exception as exc:
         errors.append(f"Feishu bitable write failed (ignored): {exc}")
