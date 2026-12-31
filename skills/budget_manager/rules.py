@@ -906,12 +906,12 @@ def evaluate_entity(
 
 SCENE_RULES: dict[str, tuple[str, str]] = {
     "scene_1_today_pass_3d_pass": ("当天达标 + 3天达标", "按实体状态×账户模式分档加预算"),
-    "scene_2_today_pass_3d_neutral": ("当天达标 + 3天一般", "加预算 +10%"),
-    "scene_3_today_pass_3d_below": ("当天达标 + 3天不达标", "保持不动"),
+    "scene_2_today_pass_3d_neutral": ("当天达标 + 3天一般", "加预算 +15%"),
+    "scene_3_today_pass_3d_below": ("当天达标 + 3天不达标", "加预算 +10%（当天达标，3天只是趋势拖累）"),
     "scene_4_today_neutral_3d_pass": ("当天一般 + 3天达标", "仅放量模式 +10%，其他模式不动"),
     "scene_5_today_below_3d_pass": ("当天不达标 + 3天达标", "仅保守模式 -10%，其他模式不动"),
     "scene_6_today_neutral_3d_neutral": ("当天一般 + 3天一般", "保持不动"),
-    "scene_7_today_below_3d_neutral": ("当天不达标 + 3天一般", "减预算 -10%"),
+    "scene_7_today_below_3d_neutral": ("当天不达标 + 3天一般", "减预算 -15%"),
     "scene_8_today_below_3d_below": ("当天不达标 + 3天不达标", "BEAR -15%；SEVERE_BEAR -25%"),
     "scene_9_today_neutral_3d_below": ("当天一般 + 3天不达标", "保持不动（3天趋势差，不冒险）"),
 }
@@ -976,7 +976,7 @@ def explain_hold(
     if scene == "scene_1_today_pass_3d_pass":
         return f"3日ROAS {roas_str}（目标×{ratio_str}）未达 HEALTHY 下限（目标×1.0），场景1只对 BULL/HEALTHY 加预算，此档不动"
     if scene == "scene_3_today_pass_3d_below":
-        return f"当天达标但3日ROAS {roas_str}（目标×{ratio_str}）低于目标×0.8，3天趋势差，场景3规则为保持不动"
+        return f"当天达标但3日ROAS {roas_str}（目标×{ratio_str}）低于目标×0.8，场景3按当天达标给 +10%，本次因上述其他限制未加"
     if scene == "scene_4_today_neutral_3d_pass":
         return f"当天一般+3天达标属短期波动，场景4仅放量模式才加10%，当前账户为{mode_cn}，不动"
     if scene == "scene_5_today_below_3d_pass":
