@@ -120,7 +120,8 @@
     "account_mode_primary": "all_accounts_today"
   },
   "sample_protection": {
-    "last_3d_spend_min": 240
+    "last_3d_spend_min": 0,
+    "note": "2026-12-31 用户口径：不设样本最低线，不再判数据不足；表现好就放量。"
   },
   "cooldown": {
     "max_adjustments_per_day": 2,
@@ -133,5 +134,9 @@
     "tofu"
   ],
   "max_rtg_ratio_relax_multiple": 0,
-  "max_rtg_ratio_relaxed": 0.4
+  "max_rtg_ratio_relaxed": 0.4,
+  "no_adjust_entities": [
+    "facebook-cbo-life-tofu-261023 > CBO整体"
+  ],
+  "budget_floor_note": "地板只限制减预算，不限制加预算"
 }
