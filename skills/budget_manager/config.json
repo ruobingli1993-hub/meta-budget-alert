@@ -52,7 +52,9 @@
   },
   "auto_mode_thresholds": {
     "aggressive_above_weighted_pct": 1.2,
-    "conservative_below_weighted_pct": 0.8
+    "conservative_below_weighted_pct": 0.8,
+    "aggressive_above_pct": 1.0,
+    "conservative_below_pct": 0.8
   },
   "scene_actions": {
     "scene_1_today_pass_3d_pass": {
@@ -113,7 +115,8 @@
     "rollback": {
       "atc_weak_multiple": 0.8,
       "bad_today_roas_multiple": 0.8
-    }
+    },
+    "account_mode_primary": "all_accounts_today"
   },
   "sample_protection": {
     "last_3d_spend_min": 240
@@ -127,5 +130,7 @@
   },
   "exclude_campaign_keywords": [
     "tofu"
-  ]
+  ],
+  "max_rtg_ratio_relax_multiple": 1.5,
+  "max_rtg_ratio_relaxed": 0.4
 }
