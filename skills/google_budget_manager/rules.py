@@ -187,27 +187,9 @@ def decide(
     d3_ok = _pass(d3.roas, thr_d3)
     d7_ok = _pass(d7.roas, thr_d7)
 
-    # 4) 样本保护（沿用原口径：3 天花费门槛；样本薄只放行 7/3 双达标的 +10%）
-    if not check_sample(d3, config):
-        if d7_ok and d3_ok:
-            return {
-                "action": "INCREASE_10",
-                "proposed_new_budget": propose_budget(metrics.current_budget, "INCREASE_10", floor),
-                "adjustment_percentage": "10.0",
-                "proposed_target_roas": None,
-                "adjust_target_roas": False,
-                "cooldown_status": "CLEAR",
-                "matched_rule": "sample_thin_increase",
-                "reason": (
-                    f"近 3 天花费 ${d3.spend:.2f} < 门槛，样本不足；但 7 天 ROAS {_fmt(d7.roas)}、"
-                    f"3 天 ROAS {_fmt(d3.roas)} 达标，保守放量 +10%。"
-                ),
-            }
-        return _hold(
-            "sample_protection",
-            f"近 3 天花费 ${d3.spend:.2f} 低于样本门槛，暂不判断调价；3 天 ROAS {_fmt(d3.roas)}。",
-            action="DATA_INSUFFICIENT",
-        )
+    # 4) 样本薄：不再判「数据不足」（Google 侧用户口径：先不设最低线），
+    #    只对放量封顶 +10%，避免小样本把预算推高。
+    thin = not check_sample(d3, config)
 
     # 5) 冷却
     if cooldown_state.get("active"):
@@ -236,35 +218,65 @@ def decide(
     ladder_cfg = config.get("increase_ladders", {})
     ladder = ladder_cfg.get(mode) or ladder_cfg.get("normal") or [[1.5, 25], [1.3, 20], [1.15, 15], [1.0, 10]]
 
-    # 6) 场景表：当天优先（与 Meta 同构，把 3 天换成了 Google 的 7 天主目标）
-    if r_t >= Decimal("1.0") and r_7 >= Decimal("1.0"):
-        action = _tier(r_7, ladder)
-        rule, why = "scene1_today_7d_pass", "当天与 7 天双达标，按 7 天倍数放量"
+    # 6) 场景表：1 天主导，3 天看趋势，7 天看延迟后的真实水平（1>3>7 权重）
+    #    support = 3 天、7 天各算一票达标票数（0/1/2）。当天好但只有一票支持→降一档；
+    #    当天一般但两票全支持→小加；当天偏弱但长期支持→hold（不砍长期达标的线）。
+    support = int(d3_ok) + int(d7_ok)
+    scene_cfg = config.get("scenes", {})
+    no_today = today.spend <= 0  # 当天还没起量/预算已花完：不当作"当天差"，按 3/7 天判
+    if no_today:
+        r_t = Decimal("0")  # 仅用于描述，不参与判定
+        if support == 2:
+            action = _tier(r_7, ladder)
+            rule, why = "no_today_support2", "当天尚无花费，按 3/7 天双达标放量"
+        elif support == 1:
+            action = "INCREASE_15" if d7_ok else "INCREASE_10"
+            rule, why = "no_today_support1", "当天尚无花费，3/7 天一侧达标，小幅放量"
+        else:
+            action = "DECREASE_15" if r_7 < Decimal("0.80") else "DECREASE_10"
+            rule, why = "no_today_no_support", "当天尚无花费，3/7 天双弱，控量"
     elif r_t >= Decimal("1.0"):
-        action = config.get("scene2_action", "INCREASE_15")
-        rule, why = "scene2_today_pass_7d_weak", "当天达标、7 天偏弱，当天占主导先放量"
-    elif r_t >= Decimal("0.85") and r_7 >= Decimal("1.0"):
-        action = "INCREASE_10"
-        rule, why = "scene3_today_neutral_7d_pass", "当天一般但 7 天达标，小加 +10%"
+        if support == 2:
+            action = _tier(r_7, ladder)
+            rule, why = "today_pass_support2", "当天达标 + 3/7 天双达标，按 7 天倍数放量"
+        elif d7_ok:
+            action = scene_cfg.get("today_pass_7d_only", "INCREASE_15")
+            rule, why = "today_pass_7d_only", "当天达标 + 7 天达标、3 天转弱，先放一档观察趋势"
+        elif d3_ok:
+            action = scene_cfg.get("today_pass_3d_only", "INCREASE_10")
+            rule, why = "today_pass_3d_only", "当天达标 + 3 天达标、7 天弱，延迟还没回来，小加"
+        else:
+            scene = scene_cfg.get("today_pass_no_support", {"default": "INCREASE_5", "aggressive": "INCREASE_10", "conservative": "NO_CHANGE"})
+            action = scene.get(mode, scene.get("default", "INCREASE_5"))
+            rule, why = "today_pass_no_support", "只有当天达标、3/7 天都弱，试探性小加"
     elif r_t >= Decimal("0.85"):
-        scene4 = config.get("scene4_actions", {"default": "INCREASE_5", "aggressive": "INCREASE_10", "conservative": "NO_CHANGE"})
-        action = scene4.get(mode, scene4.get("default", "INCREASE_5"))
-        rule, why = "scene4_today_neutral_7d_weak", "当天一般、7 天偏弱，试探性小加"
-    elif r_t >= Decimal("0.60") and r_7 >= Decimal("1.0"):
-        scene5 = config.get("scene5_actions", {"default": "NO_CHANGE", "conservative": "DECREASE_10"})
-        action = scene5.get(mode, scene5.get("default", "NO_CHANGE"))
-        rule, why = "scene5_today_weak_7d_pass", "当天偏弱但 7 天达标，维持不动（保守档才小幅控量）"
+        if support == 2:
+            action = "INCREASE_10"
+            rule, why = "today_neutral_support2", "当天一般但 3/7 天双达标，小加 +10%"
+        elif support == 1:
+            scene = scene_cfg.get("today_neutral_support1", {"default": "INCREASE_5", "aggressive": "INCREASE_10", "conservative": "NO_CHANGE"})
+            action = scene.get(mode, scene.get("default", "INCREASE_5"))
+            rule, why = "today_neutral_support1", "当天一般、3/7 天只有一侧达标，小幅试探"
+        else:
+            action = "INCREASE_5" if mode == "aggressive" else "NO_CHANGE"
+            rule, why = "today_neutral_no_support", "当天一般、3/7 天都弱，暂不动"
     elif r_t >= Decimal("0.60"):
-        action = "DECREASE_15"
-        rule, why = "scene6_both_weak", "当天与 7 天同时偏弱，控量"
-    elif r_7 >= Decimal("1.0"):
-        action = "NO_CHANGE"
-        rule, why = "scene7_today_bad_7d_pass", "当天极差但 7 天达标，维持观察"
+        if support >= 1:
+            scene = scene_cfg.get("today_weak_supported", {"default": "NO_CHANGE", "conservative": "DECREASE_10"})
+            action = scene.get(mode, scene.get("default", "NO_CHANGE"))
+            rule, why = "today_weak_supported", "当天偏弱但 3/7 天至少一侧达标，维持观察（保守档才小幅控量）"
+        else:
+            action = "DECREASE_10"
+            rule, why = "today_weak_no_support", "当天偏弱且 3/7 天都弱，小幅控量"
     else:
-        severe = r_7 < Decimal("0.80")
-        action = "DECREASE_25" if severe else "DECREASE_15"
-        rule = "scene8_severe" if severe else "scene8_both_bad"
-        why = "当天与 7 天严重不达标，深度控量" if severe else "当天与 7 天双差，控量"
+        if support == 2:
+            action = "NO_CHANGE"
+            rule, why = "today_severe_support2", "当天极差但 3/7 天双达标，维持观察"
+        else:
+            severe = r_7 < Decimal("0.80") and support == 0
+            action = "DECREASE_25" if severe else "DECREASE_15"
+            rule = "today_severe_deep" if severe else "today_severe_weak"
+            why = "当天极差且 3/7 天双弱，深度控量" if severe else "当天极差，控量"
 
     notes = []
 
@@ -276,6 +288,10 @@ def decide(
         elif r_14 < Decimal("0.95") and action_pct(action) > Decimal("0.10"):
             action = "INCREASE_10"
             notes.append(f"14 天仅 {r_14:.2f}× 门槛，放量封顶 +10%")
+    # 7b) 样本薄：不判数据不足，只把放量封顶 +10%
+    if thin and action in INCREASE_ACTIONS and action_pct(action) > Decimal("0.10"):
+        action = "INCREASE_10"
+        notes.append(f"近 3 天花费 ${d3.spend:.0f} 低于样本门槛，放量封顶 +10%")
     # 8) 14 天达标时，控量降一档（长期好、近期回落先 hold 观察）
     elif action in DECREASE_ACTIONS and r_14 >= Decimal("1.0"):
         lighter = _shift(action, -1)
@@ -302,13 +318,13 @@ def decide(
     if action in INCREASE_ACTIONS:
         parts.append(f"建议放量 {abs(pct) * 100:.0f}%（模式 {mode}）")
         if new_budget is not None and new_budget == floor:
-            parts.append("预算触 $80 地板")
+            parts.append(f"预算触 ${floor:.0f} 地板")
     elif action in DECREASE_ACTIONS:
         parts.append(f"建议控量 {abs(pct) * 100:.0f}%")
         if new_budget is not None and new_budget == floor:
-            parts.append("建议预算已触 $80 地板")
+            parts.append(f"建议预算已触 ${floor:.0f} 地板")
     elif blocked_floor:
-        parts.append("预算已近 $80 地板，无法再下调，保持不变")
+        parts.append(f"预算已贴 ${floor:.0f} 地板，无法再下调，保持不变")
     else:
         parts.append("本期保持预算不动")
     parts.extend(notes)
@@ -323,3 +339,4 @@ def decide(
         "matched_rule": rule,
         "reason": "；".join(parts),
     }
+
