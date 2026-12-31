@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-31T04:24:04Z",
+ "updated_utc": "2026-12-31T08:24:31Z",
  "meta": {
   "QMDT": {
    "budget": 965.0,
@@ -18,8 +18,8 @@
    "excluded": []
   },
   "Jelenew+": {
-   "budget": 268.0,
-   "campaign_level": 268.0,
+   "budget": 293.7,
+   "campaign_level": 293.7,
    "adset_level": 0.0,
    "campaigns": 3,
    "adsets": 6,
@@ -50,5 +50,5 @@
    }
   }
  },
- "google_updated_utc": "2026-12-31T04:24:04Z"
+ "google_updated_utc": "2026-12-31T08:24:31Z"
 }
