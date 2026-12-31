@@ -116,6 +116,15 @@ def compute_readings(rows: list[dict[str, Any]], lookback_days: int = DEFAULT_LO
             readings[key] = round(median(vals), 4)
             if key == "today":
                 used_dates = [d for d in dates if _num(f.get(f"{d} 读数")) is not None]
+
+    # 单调化：延迟越久读数只会越高（D1 ≤ D3 ≤ D7 ≤ D14）。中位数会因日期样本差异出现
+    # 倒挂（实测 D1 0.835 > D3 0.827），取累积最大值修正，保证当天门槛永远不高于 3 天门槛。
+    running: float | None = None
+    for key in ("today", "d3", "d7", "d14"):
+        if key not in readings:
+            continue
+        readings[key] = max(readings[key], running) if running is not None else readings[key]
+        running = readings[key]
     return {"readings": readings, "dates": used_dates, "lookback_days": lookback_days, "min_samples": min_samples}
 
 
