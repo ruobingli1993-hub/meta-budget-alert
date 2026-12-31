@@ -474,31 +474,11 @@ def build_feishu_daily_summary(preview: PreviewData) -> str:
         lines.append(f"· {names}：品牌账户，不在 Meta 调价扫描范围")
     lines.append("")
 
-    # 3. 最该先看的 3 条
-    actionable = [item for item in preview.suggestions if item.proposed_action in WRITE_ACTIONS]
-    if actionable:
-        ranked = sorted(actionable, key=_recommendation_priority)[:3]
-        lines.append("【最该先看】")
-        for index, item in enumerate(ranked, start=1):
-            lines.append(_recommendation_line(index, item))
-        lines.append("")
-
-    # 4. 动作分布 + 待审批入口（只统计会写进审批表的实体记录，账户级占位不计）
+    # 3. 群里只放纯数据：最该先看、待办、审批入口都移到应用私聊审批卡片，
+    #    避免同一轮扫描两处重复；这里只保留"数据对不对得上"的判断依据。
     writable = [item for item in preview.suggestions if item.entity_level != "Account"]
-    increase = sum(1 for item in writable if item.proposed_action.startswith("INCREASE"))
+    actionable = [item for item in preview.suggestions if item.proposed_action in WRITE_ACTIONS]
     decrease = sum(1 for item in writable if item.proposed_action.startswith("DECREASE") or item.proposed_action == "ROLLBACK")
-    others = len(writable) - increase - decrease
-    high_risk = sum(1 for item in writable if item.risk_level == "HIGH")
-    pending = sum(1 for item in writable if item.decision == "PENDING")
-    lines.append(
-        f"【待办】建议 {len(writable)} 条：加预算 {increase} ｜ 降预算 {decrease} ｜ 不动/异常 {others}；"
-        f"高风险 {high_risk} 条，待审批 {pending} 条。"
-    )
-    approval_url = approval_table_url()
-    if approval_url:
-        lines.append(f"审批入口：{approval_url}")
-    else:
-        lines.append("审批入口：飞书「调价审批」多维表格（未配置链接，可在表内直接处理）")
     if verdict == "不达标" and decrease == 0 and actionable:
         lines.append("注：本轮建议里没有降预算动作，说明单条都没同时满足「当天+3天双差」，可按需人工加降。")
     return "\n".join(lines)
