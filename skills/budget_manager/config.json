@@ -9,7 +9,7 @@
   "budget_floor_usd": 80,
   "budget_cap_usd": 3500,
   "budget_cap_warning_pct": 0.8,
-  "max_rtg_budget_ratio": 0.3,
+  "max_rtg_budget_ratio": 0.4,
   "preview_log_dir": "logs/budget_previews",
   "run_report_dir": "logs/budget_runs",
   "manager_log_path": "logs/budget_manager.log",
@@ -53,7 +53,7 @@
   "auto_mode_thresholds": {
     "aggressive_above_weighted_pct": 1.2,
     "conservative_below_weighted_pct": 0.8,
-    "aggressive_above_pct": 1.0,
+    "aggressive_above_pct": 1.2,
     "conservative_below_pct": 0.8
   },
   "scene_actions": {
@@ -79,8 +79,9 @@
       "default": "INCREASE_10"
     },
     "scene_4_today_neutral_3d_pass": {
-      "default": "NO_CHANGE",
-      "aggressive": "INCREASE_10"
+      "default": "INCREASE_5",
+      "aggressive": "INCREASE_10",
+      "conservative": "NO_CHANGE"
     },
     "scene_5_today_below_3d_pass": {
       "default": "NO_CHANGE",
@@ -131,6 +132,6 @@
   "exclude_campaign_keywords": [
     "tofu"
   ],
-  "max_rtg_ratio_relax_multiple": 1.5,
+  "max_rtg_ratio_relax_multiple": 0,
   "max_rtg_ratio_relaxed": 0.4
 }
