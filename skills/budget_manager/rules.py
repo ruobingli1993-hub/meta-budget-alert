@@ -684,6 +684,19 @@ def evaluate_entity(
 ) -> dict[str, Any]:
     reason_parts = []
     
+    # 白名单实体：用户在审批表里定了「不调」，永久跳过
+    no_adjust = [str(x) for x in config.get("no_adjust_entities", [])]
+    if entity_name in no_adjust or any(k and k in entity_name for k in no_adjust):
+        reason = build_decision_reason(today, last_3d, avg_7d, Decimal("0"), "no_adjust_whitelist", "NO_ADJUST", account_mode, "NO_CHANGE", "NO_CHANGE", ["该实体在白名单（用户定：不调），永久不参与调价"])
+        return {
+            "proposed_action": "NO_CHANGE",
+            "proposed_new_budget": current_budget,
+            "adjustment_percentage": 0,
+            "reason": reason,
+            "funnel_anomaly": False,
+            "optimization_hint": "",
+        }
+
     # Brand账户直接NO_CHANGE
     if is_brand(entity_name, config):
         reason = build_decision_reason(today, last_3d, avg_7d, Decimal("0"), "brand", "BRAND", account_mode, "NO_CHANGE", "NO_CHANGE", ["Brand账户不参与自动调价"])
@@ -696,53 +709,11 @@ def evaluate_entity(
             "optimization_hint": "",
         }
     
-    # 数据不够检查：样本薄时仅"当天+3天双达标"保守 +10% 放量；不达标仍不动、不减预算。
-    if not has_last_3d_sample(last_3d, config):
-        target_roas = Decimal(str(config["target_roas_rtg"])) if rtg else Decimal(str(config["target_roas_non_rtg"]))
-        eff_today = today.roas if today.roas is not None else last_3d.roas
-        thin_pass = (
-            last_3d.roas is not None and eff_today is not None
-            and eff_today >= target_roas and last_3d.roas >= target_roas
-        )
-        if thin_pass and current_budget is not None:
-            thin_budget = current_budget * (Decimal("1") + Decimal("0.10"))
-            reason = build_decision_reason(today, last_3d, avg_7d, target_roas, "sample_thin_increase", "HEALTHY", account_mode, "INCREASE_10", "INCREASE_10", [], "样本不足但当天+3天达标，保守放量 +10%")
-            return {
-                "proposed_action": "INCREASE_10",
-                "proposed_new_budget": thin_budget,
-                "adjustment_percentage": 10.0,
-                "reason": reason,
-                "funnel_anomaly": False,
-                "optimization_hint": "",
-            }
-        reason = build_decision_reason(today, last_3d, avg_7d, Decimal("0"), "data_insufficient", "DATA_INSUFFICIENT", account_mode, "NO_CHANGE", "DATA_INSUFFICIENT", [], "3天花费不足$240，样本不够")
-        return {
-            "proposed_action": "DATA_INSUFFICIENT",
-            "proposed_new_budget": current_budget,
-            "adjustment_percentage": 0,
-            "reason": reason,
-            "funnel_anomaly": False,
-            "optimization_hint": "",
-        }
-    
-    # 有花费零成交：ROAS 已知为 0，按最差表现继续判定，不能当缺数据跳过
-    last_3d_roas = last_3d.effective_roas
-    if last_3d_roas is None:
-        reason = build_decision_reason(today, last_3d, avg_7d, Decimal("0"), "data_error", "DATA_ERROR", account_mode, "NO_CHANGE", "DATA_ERROR", [], "近3天无花费，ROAS无法计算")
-        return {
-            "proposed_action": "DATA_ERROR",
-            "proposed_new_budget": current_budget,
-            "adjustment_percentage": 0,
-            "reason": reason,
-            "funnel_anomaly": False,
-            "optimization_hint": "",
-        }
-    if last_3d.has_spend_no_conversion:
-        reason_parts.append(f"近3天花费${last_3d.spend:.0f}但0成交，按ROAS 0处理")
-    
-    # 确定目标ROAS（新客2.0，老客2.5）
+    # 样本保护（2026-12-31 用户口径）：不再因为「3 天花费 < $240」判数据不足、也不拦放量。
+    # 好就加，预算才能慢慢养起来；$80 地板只限制减预算，不限制加。
     target_roas = Decimal(str(config["target_roas_rtg"])) if rtg else Decimal(str(config["target_roas_non_rtg"]))
-    
+    last_3d_roas = last_3d.roas if last_3d.roas is not None else Decimal("0")
+
     # 判断实体状态
     entity_regime, regime_reason = determine_entity_regime(last_3d_roas, target_roas, config)
     if entity_regime in {"DATA_INSUFFICIENT", "DATA_ERROR"}:
