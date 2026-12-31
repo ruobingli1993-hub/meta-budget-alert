@@ -25,6 +25,8 @@ class WindowMetrics:
     spend: Decimal = Decimal("0")
     conversions: Decimal = Decimal("0")
     conversion_value: Decimal = Decimal("0")
+    clicks: Decimal = Decimal("0")
+    atc: Decimal = Decimal("0")  # 加购次数（GA4 add_to_cart）
 
     @property
     def roas(self) -> Decimal | None:
@@ -52,6 +54,11 @@ class CampaignMetrics:
     d7: WindowMetrics = field(default_factory=WindowMetrics)
     d14: WindowMetrics = field(default_factory=WindowMetrics)
     is_mai: bool = False
+    atc_rate_latest: Decimal | None = None   # 最近一个有加购数据的日期：加购次数 / 点击
+    atc_rate_base: Decimal | None = None     # 此前 6 天基线
+    atc_scope: str = "none"                  # campaign / none（只有 campaign 级参与否决）
+    atc_ref_latest: Decimal | None = None    # 账户级加购率，仅作参考展示
+    atc_ref_base: Decimal | None = None
 
 
 @dataclass
