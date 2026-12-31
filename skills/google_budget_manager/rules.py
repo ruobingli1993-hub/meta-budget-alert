@@ -278,6 +278,20 @@ def decide(
             rule = "today_severe_deep" if severe else "today_severe_weak"
             why = "当天极差且 3/7 天双弱，深度控量" if severe else "当天极差，控量"
 
+    # 6b) 实体加购率变化：转化延迟导致当天 0 单时，先看加购率有没有走弱再决定砍不砍
+    atc_parts = []
+    atc_ratio = None
+    if metrics.atc_rate_latest is not None and metrics.atc_rate_base and metrics.atc_rate_base > 0:
+        atc_ratio = metrics.atc_rate_latest / metrics.atc_rate_base
+        atc_parts.append(
+            f"实体加购率 {metrics.atc_rate_latest * 100:.2f}%（基线 {metrics.atc_rate_base * 100:.2f}%，{atc_ratio:.2f}×）"
+        )
+    elif metrics.atc_ref_latest is not None and metrics.atc_ref_base and metrics.atc_ref_base > 0:
+        atc_parts.append(
+            f"账户级加购率参考 {metrics.atc_ref_latest * 100:.2f}%（基线 {metrics.atc_ref_base * 100:.2f}%，"
+            f"{metrics.atc_ref_latest / metrics.atc_ref_base:.2f}×）；本实体加购样本不足，不参与否决"
+        )
+
     notes = []
 
     # 7) 14 天闸门：长期不达标不放量；长期勉强则封顶 +10%
@@ -305,6 +319,18 @@ def decide(
 
     new_budget = propose_budget(metrics.current_budget, action, floor)
 
+    # 8b) 加购率闸门：加购没走弱就不因为“当天 0 单”砍预算；只有加购同步走弱才按原幅度减
+    if atc_ratio is not None and action in DECREASE_ACTIONS:
+        if atc_ratio >= Decimal("1.0"):
+            notes.append(f"加购率 {atc_ratio:.2f}× 基线，未走弱，先 hold 不减（{action} → NO_CHANGE）")
+            action = "NO_CHANGE"
+        elif atc_ratio >= Decimal("0.8"):
+            lighter = _shift(action, -1)
+            if lighter in INCREASE_ACTIONS:
+                lighter = "DECREASE_10"
+            notes.append(f"加购率 {atc_ratio:.2f}× 基线，轻度走弱，控量减轻一档（{action} → {lighter}）")
+            action = lighter
+
     # 9) 地板反弹保护
     blocked_floor = False
     if action in DECREASE_ACTIONS and metrics.current_budget is not None:
@@ -315,6 +341,8 @@ def decide(
 
     pct = action_pct(action)
     parts = [snap, f"场景 {rule}：{why}"]
+    if atc_parts:
+        parts.extend(atc_parts)
     if action in INCREASE_ACTIONS:
         parts.append(f"建议放量 {abs(pct) * 100:.0f}%（模式 {mode}）")
         if new_budget is not None and new_budget == floor:
