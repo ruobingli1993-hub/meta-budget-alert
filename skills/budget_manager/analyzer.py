@@ -427,7 +427,12 @@ def analyze_account(
     rtg_budget_ratio = float(rtg_budget / total_budget) if total_budget > 0 else 0
     print(f"Account budget: total=${total_budget}, RTG=${rtg_budget} ({rtg_budget_ratio:.1%})")
 
+    exclude_keywords = [str(k).lower() for k in (config.get("exclude_campaign_keywords") or []) if str(k).strip()]
     for campaign in campaigns:
+        name_lower = (getattr(campaign, "name", "") or "").lower()
+        if any(keyword in name_lower for keyword in exclude_keywords):
+            print(f"Skip excluded campaign: {getattr(campaign, 'name', '')}（命中排除词：{[k for k in exclude_keywords if k in name_lower]}）")
+            continue
         has_campaign_budget = campaign.daily_budget is not None or campaign.lifetime_budget is not None
         if has_campaign_budget:
             recs.append(analyze_entity(provider, account, campaign, None, "Campaign", "CBO", account_regime, regime_reason, account_3d_window, account_today, regime_inputs, config, rtg_budget_ratio))
