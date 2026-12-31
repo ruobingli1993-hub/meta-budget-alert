@@ -351,6 +351,20 @@ def pct_from_action(action: str) -> Decimal:
     return Decimal("0")
 
 
+INCREASE_DOWNGRADE = {
+    "INCREASE_25": "INCREASE_20",
+    "INCREASE_20": "INCREASE_15",
+    "INCREASE_15": "INCREASE_10",
+    "INCREASE_10": "INCREASE_5",
+    "INCREASE_5": "INCREASE_5",
+}
+
+
+def downgrade_increase(action: str) -> str:
+    """加预算动作降一档（用于 RTG 老客线）：+25→+20→+15→+10→+5。"""
+    return INCREASE_DOWNGRADE.get(action, action)
+
+
 def adjust_action_by_mode(action: str, mode: str) -> str:
     """根据模式调整动作档位
     aggressive: 放量大一档，缩量小一档
@@ -869,6 +883,13 @@ def evaluate_entity(
         elif action not in NO_WRITE_ACTIONS and current_budget is not None and current_budget >= Decimal("200"):
             reason_parts.append("学习期但预算≥$200，不限制幅度，按正常规则执行")
     
+    # RTG（老客/再营销）线：同样判断下加预算比新客小一档（新客+15% → RTG +10%）
+    if rtg and action in INCREASE_ACTIONS:
+        original = action
+        action = downgrade_increase(action)
+        if action != original:
+            reason_parts.append(f"RTG（老客）线加幅比同条件新客小一档：{original}（{pct_from_action(original)*100:+.0f}%）→ {action}（{pct_from_action(action)*100:+.0f}%）")
+
     # 老客预算占比限制（加预算时检查）：ROI 远超目标时放宽一档，不掐掉明显赚钱的线
     max_rtg_ratio = Decimal(str(config.get("max_rtg_budget_ratio", 0.3)))
     relax_multiple = Decimal(str(config.get("max_rtg_ratio_relax_multiple", 0)))
@@ -939,7 +960,7 @@ SCENE_RULES: dict[str, tuple[str, str]] = {
     "scene_1_today_pass_3d_pass": ("当天达标 + 3天达标", "按实体状态×账户模式分档加预算"),
     "scene_2_today_pass_3d_neutral": ("当天达标 + 3天一般", "加预算 +15%"),
     "scene_3_today_pass_3d_below": ("当天达标 + 3天不达标", "加预算 +10%（当天达标，3天只是趋势拖累）"),
-    "scene_4_today_neutral_3d_pass": ("当天一般 + 3天达标", "仅放量模式 +10%，其他模式不动"),
+    "scene_4_today_neutral_3d_pass": ("当天一般 + 3天达标", "全部模式 +5%，放量模式 +10%，保守模式不动"),
     "scene_5_today_below_3d_pass": ("当天不达标 + 3天达标", "仅保守模式 -10%，其他模式不动"),
     "scene_6_today_neutral_3d_neutral": ("当天一般 + 3天一般", "保持不动"),
     "scene_7_today_below_3d_neutral": ("当天不达标 + 3天一般", "减预算 -15%"),
@@ -997,6 +1018,9 @@ def explain_hold(
     for p in reason_parts:
         if "学习期" in p or "老客预算占比" in p:
             return p
+    for p in reason_parts:
+        if "RTG（老客）线" in p:
+            return p
     
     roas_3d = last_3d.effective_roas
     ratio = (roas_3d / target_roas) if (roas_3d is not None and target_roas) else None
@@ -1009,7 +1033,7 @@ def explain_hold(
     if scene == "scene_3_today_pass_3d_below":
         return f"当天达标但3日ROAS {roas_str}（目标×{ratio_str}）低于目标×0.8，场景3按当天达标给 +10%，本次因上述其他限制未加"
     if scene == "scene_4_today_neutral_3d_pass":
-        return f"当天一般+3天达标属短期波动，场景4仅放量模式才加10%，当前账户为{mode_cn}，不动"
+        return f"当天一般+3天达标属短期波动，场景4按保守原则小加，当前账户为{mode_cn}，本次未加"
     if scene == "scene_5_today_below_3d_pass":
         return f"当天大幅不达标+3天达标，场景5仅保守模式减10%，当前账户为{mode_cn}，不动"
     if scene == "scene_6_today_neutral_3d_neutral":
