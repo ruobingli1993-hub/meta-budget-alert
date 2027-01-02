@@ -1,5 +1,5 @@
 {
- "updated_utc": "2027-01-02T12:21:28Z",
+ "updated_utc": "2027-01-02T13:37:06Z",
  "accounts": {
   "8385977843": {
    "name": "jelenew-Q&M",
@@ -31,22 +31,22 @@
   {
    "hour": 3,
    "mai": 9.29,
-   "nonmai": 18.44
+   "nonmai": 18.42
   },
   {
    "hour": 4,
    "mai": 2.36,
-   "nonmai": 57.5
+   "nonmai": 57.74
   },
   {
    "hour": 5,
-   "mai": 0.0,
-   "nonmai": 1.18
+   "mai": 36.17,
+   "nonmai": 24.11
   },
   {
    "hour": 6,
-   "mai": 0.0,
-   "nonmai": 0.0
+   "mai": 4.76,
+   "nonmai": 3.93
   },
   {
    "hour": 7,
@@ -155,15 +155,19 @@
     },
     "3": {
      "mai": 9.29,
-     "nonmai": 18.44
+     "nonmai": 18.42
     },
     "4": {
      "mai": 2.36,
-     "nonmai": 57.5
+     "nonmai": 57.74
     },
     "5": {
-     "mai": 0.0,
-     "nonmai": 1.18
+     "mai": 36.17,
+     "nonmai": 24.11
+    },
+    "6": {
+     "mai": 4.76,
+     "nonmai": 3.93
     }
    },
    "yday": "2027-01-01",
@@ -412,7 +416,7 @@
   }
  ],
  "totals": {
-  "mai": 107.64,
-  "nonmai": 144.93
+  "mai": 148.57,
+  "nonmai": 172.03
  }
 }
